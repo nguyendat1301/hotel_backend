@@ -1,4 +1,5 @@
 const bookingService = require("../services/bookingService");
+const { extractIdCardInformation } = require("../services/idCardService");
 
 
 // ================= GET AVAILABLE ROOMS =================
@@ -23,6 +24,30 @@ exports.getAvailableRooms = async (req, res) => {
 };
 
 
+
+// ================= CREATE BOOKING =================
+exports.scanIdCard = async (req, res) => {
+  const front = req.files?.front?.[0];
+  const back = req.files?.back?.[0];
+  if (!front || !back) {
+    return res.status(400).json({ message: "Vui lòng tải ảnh CCCD cả mặt trước và mặt sau" });
+  }
+
+  try {
+    const data = await extractIdCardInformation(front.buffer, back.buffer);
+    return res.json(data);
+  } catch (err) {
+    if (err.code === "INVALID_ID_CARD_IMAGE") {
+      return res.status(400).json({ message: err.message });
+    }
+    if (err.code === "NO_RECOGNIZED_INFO") {
+      return res.status(422).json({ message: err.message });
+    }
+
+    console.error("Nhận diện CCCD bằng Gemini thất bại:", err.message);
+    return res.status(502).json({ message: "Không thể nhận diện CCCD lúc này. Vui lòng thử lại sau." });
+  }
+};
 
 // ================= CREATE BOOKING =================
 exports.createBooking = async (req, res) => {

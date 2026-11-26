@@ -32,8 +32,19 @@ const chatbotLimiter = rateLimit({
     legacyHeaders: false,
 });
 
+const idCardScanLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    message: {
+        message: "Bạn đã nhận diện CCCD quá nhiều lần, vui lòng thử lại sau 15 phút"
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
+
 module.exports = {
     authLimiter,
     passwordResetLimiter,
-    chatbotLimiter
+    chatbotLimiter,
+    idCardScanLimiter
 };
