@@ -1,5 +1,23 @@
 const authService = require("../services/authService");
 
+const authCookieOptions = (maxAge) => ({
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    maxAge,
+});
+
+const setAuthCookies = (res, result) => {
+    res.cookie('token', result.accessToken, authCookieOptions(15 * 60 * 1000));
+    res.cookie('refreshToken', result.refreshToken, authCookieOptions(5 * 24 * 60 * 60 * 1000));
+};
+
+const clearAuthCookies = (res) => {
+    const { maxAge, ...options } = authCookieOptions(undefined);
+    res.clearCookie('token', options);
+    res.clearCookie('refreshToken', options);
+};
+
 exports.register = async (req, res) => {
     try {
         const result = await authService.register(req.body);
@@ -29,12 +47,7 @@ exports.login = async (req, res) => {
             return res.status(401).json({ message: "Mật khẩu không đúng" });
         }
 
-        res.cookie('token', result.token, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
-            sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-            maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
-        });
+        setAuthCookies(res, result);
 
         res.json({
             message: "Đăng nhập thành công",
@@ -49,12 +62,7 @@ exports.login = async (req, res) => {
 exports.googleLogin = async (req, res) => {
     try {
         const result = await authService.googleLogin(req.body);
-        res.cookie('token', result.token, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
-            sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-            maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
-        });
+        setAuthCookies(res, result);
 
         res.json({
             message: "Đăng nhập bằng Google thành công",
@@ -65,12 +73,23 @@ exports.googleLogin = async (req, res) => {
     }
 };
 
+exports.refresh = async (req, res) => {
+    try {
+        const result = await authService.refreshSession(req.cookies?.refreshToken);
+        if (result.invalid) {
+            clearAuthCookies(res);
+            return res.status(401).json({ message: "Refresh token không hợp lệ hoặc đã hết hạn" });
+        }
+
+        setAuthCookies(res, result);
+        return res.json({ message: "Phiên đăng nhập đã được gia hạn" });
+    } catch (error) {
+        return res.status(500).json({ message: error.message });
+    }
+};
+
 exports.logout = (req, res) => {
-    res.clearCookie('token', {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-    });
+    clearAuthCookies(res);
     res.json({ message: "Đăng xuất thành công" });
 };
 

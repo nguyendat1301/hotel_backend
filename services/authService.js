@@ -3,6 +3,7 @@ const jwt = require("jsonwebtoken");
 const { OAuth2Client } = require("google-auth-library");
 const authRepository = require("../repositories/authRepository");
 const emailService = require("./emailService");
+const { createAuthTokens, verifyTokenType } = require("../utils/authTokens");
 
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
@@ -49,19 +50,6 @@ const register = async ({ user_name, email, password }) => {
   }
 };
 
-const generateToken = (user, expiresIn = "1h") => {
-  return jwt.sign(
-    {
-      id: user.id,
-      role: user.role_user,
-      user_name: user.user_name,
-      email: user.email,
-    },
-    process.env.JWT_SECRET,
-    { expiresIn }
-  );
-};
-
 // Login
 const login = async ({ email, password }) => {
   const user = await authRepository.getUserByEmail(email);
@@ -82,10 +70,8 @@ const login = async ({ email, password }) => {
     throw new Error("JWT_SECRET is required");
   }
 
-  const token = generateToken(user, '24h');
-
   return {
-    token,
+    ...createAuthTokens(user),
     user: {
       id: user.id,
       user_name: user.user_name,
@@ -126,10 +112,8 @@ const googleLogin = async ({ credential }) => {
       throw new Error("JWT_SECRET is required");
     }
 
-    const token = generateToken(user, '24h');
-
     return {
-      token,
+      ...createAuthTokens(user),
       user: {
         id: user.id,
         user_name: user.user_name,
@@ -141,6 +125,31 @@ const googleLogin = async ({ credential }) => {
     console.error("Google Auth Error:", error);
     throw error;
   }
+};
+
+const refreshSession = async (refreshToken) => {
+  if (!refreshToken) {
+    return { invalid: true };
+  }
+
+  let decoded;
+  try {
+    decoded = verifyTokenType(refreshToken, "refresh");
+  } catch {
+    return { invalid: true };
+  }
+
+  const user = await authRepository.getUserById(decoded.id);
+  if (!user || user.status_user?.toUpperCase() === "INACTIVE") {
+    return { invalid: true };
+  }
+
+  return {
+    ...createAuthTokens({
+      ...user,
+      role_user: user.role_user || decoded.role,
+    }),
+  };
 };
 
 // Forgot Password
@@ -155,7 +164,7 @@ const forgotPassword = async (email) => {
   }
 
   const token = jwt.sign(
-    { email: user.email },
+    { email: user.email, tokenType: "password_reset" },
     process.env.JWT_SECRET,
     { expiresIn: "15m" }
   );
@@ -183,7 +192,7 @@ const resetPassword = async ({ token, newPassword }) => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifyTokenType(token, "password_reset");
     const hashedPassword = await bcrypt.hash(newPassword, 10);
 
     await authRepository.updatePassword(decoded.email, hashedPassword);
@@ -226,6 +235,7 @@ module.exports = {
   register,
   login,
   googleLogin,
+  refreshSession,
   forgotPassword,
   resetPassword,
   getProfile,

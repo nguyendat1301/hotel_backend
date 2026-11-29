@@ -5,9 +5,11 @@
   "main": "index.js",
   "scripts": {
     "dev": "nodemon server.js",
-    "test": "node --test tests/chatbot.test.js",
+    "test": "node --test tests/chatbot.test.js tests/authTokens.test.js",
     "test:chatbot": "node --test --test-name-pattern \"IntentClassifier|DateExtractor|EmbeddingService|Input Validation|Prompt Injection|Knowledge Base\" tests/chatbot.test.js",
     "ingest": "node scripts/ingest.js",
+    "db:migrate": "node scripts/migrate.js",
+    "db:seed-demo": "node scripts/seed-demo.js",
     "start": "node server.js"
   },
   "keywords": [],

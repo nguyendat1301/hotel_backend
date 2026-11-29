@@ -20,7 +20,7 @@ The React frontend is in [`hotel-admin`](../hotel-admin).
 
 ## Features
 
-- Email/password registration and login, Google sign-in, JWT authentication in cookies, profile management, and password reset.
+- Email/password registration and login, Google sign-in, 15-minute access JWT and 5-day refresh JWT in HttpOnly cookies, profile management, and password reset.
 - Room, room type, booking, customer, and user management, with role-protected administrative operations.
 - Booking availability checks, reservation status management, and full-payment processing.
 - Image uploads to Cloudinary and transactional email notifications through Nodemailer.
@@ -76,11 +76,11 @@ From the backend directory:
 npm install
 ```
 
-Copy `.env.example` to `.env` and set the values for your environment. At minimum, configure the database connection, `PORT_Server`, `FRONTEND_URL`, and a strong `JWT_SECRET`. Set the relevant provider credentials to enable Google sign-in, Cloudinary uploads, email, and Gemini features.
+If `.env` does not exist, copy `.env.example` to `.env` (PowerShell: `Copy-Item .env.example .env`). If `.env` already exists, keep it and add or update the required values rather than overwriting local credentials. At minimum, configure the database connection, `PORT_Server`, `FRONTEND_URL`, and a strong `JWT_SECRET`. Set the relevant provider credentials to enable Google sign-in, Cloudinary uploads, email, and Gemini features.
 
 | Variable | Purpose |
 | --- | --- |
-| `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | MySQL connection |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | MySQL connection |
 | `DB_CONNECTION_LIMIT` | MySQL connection pool size |
 | `PORT_Server` | HTTP server port (for example, `5000`) |
 | `FRONTEND_URL` | Allowed frontend origin for credentialed CORS |
@@ -91,19 +91,44 @@ Copy `.env.example` to `.env` and set the values for your environment. At minimu
 | `CHATBOT_MAX_RETRIES`, `CHATBOT_TIMEOUT_MS` | Chatbot retry and timeout settings |
 | `CLOUD_NAME`, `API_KEY`, `API_SECRET` | Cloudinary upload credentials |
 | `EMAIL_USER`, `EMAIL_PASS` | Email sender credentials |
+| `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD` | Local admin account created by the demo seed |
+
+After login, the API sets an HttpOnly access-token cookie (15 minutes) and refresh-token cookie (5 days). The frontend automatically calls `POST /api/refresh` and retries a request once when an access token expires. Login again after the refresh token expires.
 
 > [!IMPORTANT]
-> The existing application database schema must be available in MySQL. The migration below creates only the chatbot knowledge table; it does not initialize the booking and user tables.
+> The migrations below are for a new, empty application database. They create the core hotel tables and chatbot knowledge table; they do not upgrade an existing legacy schema. Back up existing data and plan a separate schema migration before using these scripts on a database that already contains application tables.
 
-### Set up chatbot knowledge
+### Create a fresh database
 
-Apply the chatbot migration from `hotel-back`:
+Create the database once in MySQL:
 
-```bash
-mysql -u root -p hotel < migrations/001_chatbot_knowledge_chunks.sql
+```sql
+CREATE DATABASE hotel_demo CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-Then ingest the static hotel knowledge and generate embeddings:
+Configure `.env` to use `DB_NAME=hotel_demo`, then apply all numbered migrations in order:
+
+```bash
+npm run db:migrate
+```
+
+The migration command records applied filenames in `schema_migrations`, so running it again skips migrations already recorded.
+
+### Seed repeatable demo data
+
+Set a local demo password of at least eight characters in `.env` as `DEMO_ADMIN_PASSWORD`, then run:
+
+```bash
+npm run db:seed-demo
+```
+
+The seed creates an admin account, three room types, four rooms, a demo customer, and two future bookings with sample payments. It can be rerun: the demo bookings are refreshed and the inventory is updated. For safety, the seed refuses to run unless `DB_NAME` ends in `_demo`; do not use demo credentials or seed data in production.
+
+Sign in to the admin portal with `DEMO_ADMIN_EMAIL` and `DEMO_ADMIN_PASSWORD`. Demo bookings use dates relative to the day the seed is run.
+
+### Set up chatbot knowledge (optional)
+
+To enable the Gemini-powered chatbot, set `GEMINI_API_KEY`, apply migrations with `npm run db:migrate`, then ingest the hotel knowledge:
 
 ```bash
 npm run ingest
@@ -133,7 +158,7 @@ All routes below are prefixed with `/api`. Routes marked **Protected** require a
 
 | Area | Routes | Access |
 | --- | --- | --- |
-| Authentication | `POST /register`, `/login`, `/google-login`, `/logout`, `/forgot-password`, `/reset-password`; `GET /profile`; `PUT /profile` | Public or authenticated, depending on route |
+| Authentication | `POST /register`, `/login`, `/google-login`, `/refresh`, `/logout`, `/forgot-password`, `/reset-password`; `GET /profile`; `PUT /profile` | Public or authenticated, depending on route |
 | Rooms | `GET /rooms`, `GET /rooms/:id`; `POST`, `PUT`, `DELETE /rooms` | Read routes public; mutations admin |
 | Room types | `/room-types` and `/room-types/:id`; `GET /room-types/search` | Read routes public; mutations admin |
 | Bookings | `GET /bookings/available-rooms`, `/bookings/my-bookings`; `POST /bookings`; `GET /bookings`; `PUT /bookings/:id/status`; `POST /bookings/:id/pay-full`; `DELETE /bookings/:id` | Public availability; remaining routes protected, some admin-only |
@@ -148,6 +173,8 @@ All routes below are prefixed with `/api`. Routes marked **Protected** require a
 | `npm start` | Start the API server |
 | `npm test` | Run the chatbot test file |
 | `npm run test:chatbot` | Run selected chatbot unit tests |
+| `npm run db:migrate` | Apply pending numbered SQL migrations |
+| `npm run db:seed-demo` | Create or refresh local demo inventory and bookings |
 | `npm run ingest` | Ingest chatbot knowledge |
 
 ## Project structure
