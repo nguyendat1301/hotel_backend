@@ -110,10 +110,11 @@ const deleteRoom = async (id) => {
   await db.query("DELETE FROM room WHERE id=?", [id]);
 };
 
-const updateRoomStatusByBookingId = async ({ bookingId, roomStatus }) => {
-  await db.query(
+const updateRoomStatusByBookingId = async (connection, { bookingId, roomStatus }) => {
+  await connection.query(
     `UPDATE room SET status = ?
-     WHERE id IN (
+     WHERE LOWER(COALESCE(status, '')) <> 'maintenance'
+       AND id IN (
        SELECT room_id FROM booking_details WHERE booking_id = ?
        UNION
        SELECT room_id FROM bookings WHERE id = ? AND room_id IS NOT NULL

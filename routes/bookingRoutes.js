@@ -9,7 +9,7 @@ router.get("/dashboard/report", verifyToken, requireRole(['admin']), bookingCont
 router.get("/my-bookings", verifyToken, bookingController.getMyBookings);
 router.post("/", verifyToken, bookingController.createBooking);
 router.get("/", verifyToken, requireRole(['admin']), bookingController.getBookings);
-router.put("/:id/status", verifyToken, requireRole(['admin']), bookingController.updateBookingStatus);
+router.put("/:id/status", verifyToken, bookingController.updateBookingStatus);
 router.post("/:id/pay-full", verifyToken, bookingController.payFullRemaining);
 router.delete("/:id", verifyToken, requireRole(['admin']), bookingController.deleteBooking);
 

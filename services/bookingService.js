@@ -327,31 +327,78 @@ const canAccessBooking = (user, ownerUserId) =>
     String(ownerUserId) === String(user.id));
 
 const updateBookingStatus = async ({ id, status, user }) => {
-  const booking = await bookingRepository.getBookingOwnerUserId(id);
-  if (!booking) return { notFound: true };
-  if (!canAccessBooking(user, booking.user_id)) {
-    return { forbidden: true };
-  }
+  const requestedStatus = String(status || "").trim().toLowerCase();
+  const statusValues = {
+    booked: "BOOKED",
+    checked_in: "checked_in",
+    checked_out: "checked_out",
+    cancelled: "cancelled",
+  };
+  if (!statusValues[requestedStatus]) return { invalidStatus: true };
 
-  await bookingRepository.updateBookingStatus({ id, status });
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
 
-  const lowerStatus = status.toLowerCase();
+    const booking = await bookingRepository.getBookingForStatusUpdate(connection, id);
+    if (!booking) {
+      await connection.rollback();
+      return { notFound: true };
+    }
 
-  if (lowerStatus === "checked_in") {
-    await roomRepository.updateRoomStatusByBookingId({
-      bookingId: id,
-      roomStatus: "occupied",
+    if (!canAccessBooking(user, booking.user_id)) {
+      await connection.rollback();
+      return { forbidden: true };
+    }
+
+    const currentStatus = String(booking.status || "").toLowerCase();
+    const isAdmin = String(user?.role || "").toLowerCase().trim() === "admin";
+    if (!isAdmin && requestedStatus !== "cancelled") {
+      await connection.rollback();
+      return { forbidden: true };
+    }
+
+    if (currentStatus === requestedStatus) {
+      await connection.rollback();
+      return {};
+    }
+
+    const allowedTransitions = {
+      booked: ["checked_in", "cancelled"],
+      checked_in: ["checked_out"],
+      checked_out: [],
+      cancelled: [],
+    };
+    if (!allowedTransitions[currentStatus]?.includes(requestedStatus)) {
+      await connection.rollback();
+      return { invalidTransition: true };
+    }
+
+    await bookingRepository.updateBookingStatus(connection, {
+      id,
+      status: statusValues[requestedStatus],
     });
-  }
 
-  if (lowerStatus === "checked_out" || lowerStatus === "cancelled") {
-    await roomRepository.updateRoomStatusByBookingId({
-      bookingId: id,
-      roomStatus: "available",
-    });
-  }
+    if (requestedStatus === "checked_in") {
+      await roomRepository.updateRoomStatusByBookingId(connection, {
+        bookingId: id,
+        roomStatus: "occupied",
+      });
+    } else if (requestedStatus === "checked_out" || requestedStatus === "cancelled") {
+      await roomRepository.updateRoomStatusByBookingId(connection, {
+        bookingId: id,
+        roomStatus: "available",
+      });
+    }
 
-  return {};
+    await connection.commit();
+    return {};
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 };
 
 const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
@@ -394,7 +441,7 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
     // Send confirmation email
     if (bookingDetails) {
       try {
-        emailService.sendBookingConfirmation(bookingDetails.email, {
+        await emailService.sendBookingConfirmation(bookingDetails.email, {
           ...bookingDetails,
           paymentStatus: "PAID",
         });

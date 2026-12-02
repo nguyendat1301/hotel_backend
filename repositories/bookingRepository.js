@@ -139,21 +139,22 @@ const countBookings = async ({ whereSql, params }) => {
   return total;
 };
 
-const updateBookingStatus = async ({ id, status }) => {
-  await db.query(`UPDATE bookings SET status = ? WHERE id = ?`, [status, id]);
-};
-
-const getBookingOwnerUserId = async (id) => {
-  const [[booking]] = await db.query(
+const getBookingForStatusUpdate = async (connection, id) => {
+  const [[booking]] = await connection.query(
     `
-      SELECT c.user_id
+      SELECT b.status, c.user_id
       FROM bookings b
       JOIN customers c ON c.id = b.customer_id
       WHERE b.id = ?
+      FOR UPDATE
     `,
     [id]
   );
   return booking || null;
+};
+
+const updateBookingStatus = async (connection, { id, status }) => {
+  await connection.query(`UPDATE bookings SET status = ? WHERE id = ?`, [status, id]);
 };
 
 const getBookingTotalById = async (connection, id) => {
@@ -163,6 +164,7 @@ const getBookingTotalById = async (connection, id) => {
       FROM bookings b
       JOIN customers c ON c.id = b.customer_id
       WHERE b.id = ?
+      FOR UPDATE
     `,
     [id]
   );
@@ -254,7 +256,7 @@ module.exports = {
   getBookings,
   countBookings,
   updateBookingStatus,
-  getBookingOwnerUserId,
+  getBookingForStatusUpdate,
   getBookingTotalById,
   getBookingDetailsForEmail,
   deleteBooking,
