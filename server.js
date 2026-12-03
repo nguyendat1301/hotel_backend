@@ -11,6 +11,7 @@ const roomRoutes = require('./routes/roomRoutes');
 const bookingRoutes = require('./routes/bookingRoutes');
 const customerRoutes = require('./routes/customerRoute');
 const chatbotRoute = require('./routes/chatbotRoute')
+const aiBookingDraftRoutes = require('./routes/aiBookingDraftRoutes');
 const { checkGeminiConnection } = require('./services/chatbotService');
 
 const app = express();
@@ -33,6 +34,7 @@ app.use('/api/room-types', roomTypeRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/chatbot', chatbotRoute);
+app.use('/api/ai', aiBookingDraftRoutes);
 app.use('/api', authRoutes);
 
 

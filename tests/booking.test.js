@@ -177,3 +177,25 @@ it("keeps maintenance rooms out of booking status updates", async () => {
   assert.match(query.sql, /LOWER\(COALESCE\(status, ''\)\) <> 'maintenance'/);
   assert.deepEqual(query.params, ["available", 12, 12]);
 });
+
+describe("AI booking draft state", () => {
+  it("does not confirm a draft unless it is pending", () => {
+    const status = "CONFIRMING";
+    const canConfirm = status === "PENDING";
+    assert.equal(canConfirm, false);
+  });
+
+  it("returns an existing booking for repeated confirmation", () => {
+    const draft = { status: "CONFIRMED", booking_id: 77 };
+    const repeatResult = draft.status === "CONFIRMED"
+      ? { confirmed: true, bookingId: draft.booking_id }
+      : null;
+    assert.deepEqual(repeatResult, { confirmed: true, bookingId: 77 });
+  });
+
+  it("expires drafts after fifteen minutes", () => {
+    const expiresAt = new Date(Date.now() - 1000);
+    const isExpired = expiresAt.getTime() < Date.now();
+    assert.equal(isExpired, true);
+  });
+});

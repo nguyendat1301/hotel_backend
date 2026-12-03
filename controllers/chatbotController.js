@@ -37,9 +37,10 @@ const chat = async (req, res) => {
         }
 
         // --- Gọi RAG service ---
-        const { answer, sources, intent } = await generateAnswer(
+        const { answer, sources, intent, bookingDraft } = await generateAnswer(
             message.trim(),
-            history
+            history,
+            req.user
         );
 
         return res.json({
@@ -47,6 +48,7 @@ const chat = async (req, res) => {
             sources,       // [{title, category}] – frontend hiển thị nguồn tham khảo
             intent,        // Thông tin debug (optional)
             sessionId: sessionId || null,
+            bookingDraft,
         });
 
     } catch (error) {

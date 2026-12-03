@@ -13,13 +13,14 @@ const router = express.Router();
 const { chatbotLimiter } = require('../middleware/rateLimiter');
 const verifyToken = require('../middleware/auth');
 const requireRole = require('../middleware/requireRole');
+const optionalAuth = require('../middleware/optionalAuth');
 const { chat, ingest, stats, getKnowledge } = require('../controllers/chatbotController');
 
 // Lấy danh sách FAQ, Chính sách từ knowledge base – Public endpoint
 router.get('/knowledge', getKnowledge);
 
 // Gửi câu hỏi đến chatbot – Public endpoint (có rate limit)
-router.post('/', chatbotLimiter, chat);
+router.post('/', chatbotLimiter, optionalAuth, chat);
 
 // Nạp knowledge base – Chỉ ADMIN
 router.post('/ingest', verifyToken, requireRole(['ADMIN']), ingest);

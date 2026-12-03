@@ -28,6 +28,8 @@ const {
     extractSources,
 } = require('./retrievalService');
 const { classifyIntent, intentToCategories } = require('./intentClassifier');
+const roomRepository = require('../repositories/roomRepository');
+const aiBookingDraftService = require('./aiBookingDraftService');
 
 // ============================================================
 // CẤU HÌNH (đọc từ .env)
@@ -183,6 +185,26 @@ const formatAvailabilityForPrompt = ({ checkIn, checkOut, nights, roomAvailabili
     return lines.join('\n');
 };
 
+const extractGuestCount = (text) => {
+    const match = text.match(/(?:cho\s*)?(\\d+)\\s*(?:người|khách)/i);
+    return match ? Number(match[1]) : 1;
+};
+
+const extractBudgetPerNight = (text) => {
+    const million = text.match(/(?:ngân sách|tầm|khoảng)?\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr)/i);
+    if (million) return Number(million[1].replace(',', '.')) * 1000000;
+    const vnd = text.match(/(\\d+(?:\\.\\d{3})*)\\s*(?:đồng|vnd)/i);
+    return vnd ? Number(vnd[1].replace(/\\./g, '')) : null;
+};
+
+const selectRoomsForDraft = (rooms, guestCount, budgetPerNight) => {
+    const eligible = rooms
+        .filter((room) => Number(room.max_guests || 2) >= guestCount)
+        .filter((room) => !budgetPerNight || Number(room.price_per_night) <= budgetPerNight)
+        .sort((a, b) => Number(a.price_per_night) - Number(b.price_per_night));
+    return eligible.slice(0, 1);
+};
+
 // ============================================================
 // HÀM CHÍNH: generateAnswer
 // ============================================================
@@ -194,7 +216,7 @@ const formatAvailabilityForPrompt = ({ checkIn, checkOut, nights, roomAvailabili
  * @param {Array}  history  - Lịch sử hội thoại [{role, parts}]
  * @returns {Promise<{ answer: string, sources: Array, intent: string }>}
  */
-async function generateAnswer(message, history = []) {
+async function generateAnswer(message, history = [], user = null) {
     const ai = getAI();
     const maxRetries = getMaxRetries();
 
@@ -221,6 +243,7 @@ async function generateAnswer(message, history = []) {
     // --- Bước 2: Truy xuất context ---
     let contextText = '';
     let sources = [];
+    let bookingDraft = null;
 
     if (intent === 'availability') {
         if (dateInfo.hasDates) {
@@ -334,7 +357,43 @@ async function generateAnswer(message, history = []) {
         throw new Error('Gemini trả về phản hồi rỗng');
     }
 
-    return { answer, sources, intent };
+    if (
+        user?.id &&
+        dateInfo.hasDates &&
+        !dateInfo.error &&
+        /(?:đặt phòng|book|booking|giữ phòng|tạo đơn)/i.test(message)
+    ) {
+        try {
+            const availableRooms = await roomRepository.getAvailableRooms({
+                checkIn: dateInfo.checkIn,
+                checkOut: dateInfo.checkOut,
+                roomTypeId: null,
+            });
+            const guestCount = extractGuestCount(message);
+            const budgetPerNight = extractBudgetPerNight(message);
+            const selected = selectRoomsForDraft(availableRooms, guestCount, budgetPerNight);
+
+            if (selected.length > 0) {
+                bookingDraft = await aiBookingDraftService.createDraft({
+                    user,
+                    payload: {
+                        check_in_date: dateInfo.checkIn,
+                        check_out_date: dateInfo.checkOut,
+                        room_ids: selected.map((room) => room.id),
+                        guest_counts: Object.fromEntries(
+                            selected.map((room) => [room.id, guestCount])
+                        ),
+                    },
+                });
+            }
+        } catch (error) {
+            if (error.statusCode !== 409) {
+                console.error('[Chatbot] Booking draft error:', error.message);
+            }
+        }
+    }
+
+    return { answer, sources, intent, bookingDraft };
 }
 
 /**

@@ -1,0 +1,78 @@
+const db = require('../db');
+
+const createDraft = async ({ id, userId, checkInDate, checkOutDate, roomIds, guestCounts, totalPrice, expiresAt }) => {
+    await db.query(
+        `INSERT INTO ai_booking_drafts
+         (id, user_id, check_in_date, check_out_date, room_ids, guest_counts, total_price, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, userId, checkInDate, checkOutDate, JSON.stringify(roomIds), JSON.stringify(guestCounts), totalPrice, expiresAt]
+    );
+};
+
+const getDraftForUpdate = async (connection, { id, userId }) => {
+    const [[draft]] = await connection.query(
+        `SELECT * FROM ai_booking_drafts
+         WHERE id = ? AND user_id = ? FOR UPDATE`,
+        [id, userId]
+    );
+    if (!draft) return null;
+    return {
+        ...draft,
+        room_ids: typeof draft.room_ids === 'string' ? JSON.parse(draft.room_ids) : draft.room_ids,
+        guest_counts: typeof draft.guest_counts === 'string' ? JSON.parse(draft.guest_counts) : draft.guest_counts,
+    };
+};
+
+const getDraftById = async ({ id, userId }) => {
+    const [rows] = await db.query(
+        `SELECT * FROM ai_booking_drafts WHERE id = ? AND user_id = ?`,
+        [id, userId]
+    );
+    if (!rows[0]) return null;
+    return {
+        ...rows[0],
+        room_ids: typeof rows[0].room_ids === 'string' ? JSON.parse(rows[0].room_ids) : rows[0].room_ids,
+        guest_counts: typeof rows[0].guest_counts === 'string' ? JSON.parse(rows[0].guest_counts) : rows[0].guest_counts,
+    };
+};
+
+const markConfirmed = async (connection, { id, bookingId }) => {
+    await connection.query(
+        `UPDATE ai_booking_drafts SET status = 'CONFIRMED', booking_id = ? WHERE id = ?`,
+        [bookingId, id]
+    );
+};
+
+const markConfirming = async (connection, { id }) => {
+    await connection.query(
+        `UPDATE ai_booking_drafts SET status = 'CONFIRMING' WHERE id = ?`,
+        [id]
+    );
+};
+
+const resetPending = async ({ id }) => {
+    await db.query(
+        `UPDATE ai_booking_drafts SET status = 'PENDING'
+         WHERE id = ? AND status = 'CONFIRMING'`,
+        [id]
+    );
+};
+
+const cancelDraft = async ({ id, userId }) => {
+    const [result] = await db.query(
+        `UPDATE ai_booking_drafts SET status = 'CANCELLED'
+         WHERE id = ? AND user_id = ? AND status = 'PENDING'`,
+        [id, userId]
+    );
+    return result.affectedRows > 0;
+};
+
+module.exports = {
+    createDraft,
+    getDraftForUpdate,
+    getDraftById,
+    markConfirmed,
+    markConfirming,
+    resetPending,
+    cancelDraft,
+};
