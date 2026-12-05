@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
+const authRepository = require('../repositories/authRepository');
 
-module.exports = (req, res, next) => {
+module.exports = async (req, res, next) => {
     const token = req.cookies?.token
         || (req.headers.authorization?.startsWith('Bearer ')
             ? req.headers.authorization.split(' ')[1]
@@ -13,7 +14,10 @@ module.exports = (req, res, next) => {
 
     try {
         const verified = jwt.verify(token, process.env.JWT_SECRET);
-        req.user = verified.tokenType === 'access' ? verified : null;
+        if (verified.tokenType === 'access') {
+            const user = await authRepository.getUserById(verified.id);
+            req.user = user?.status_user?.toLowerCase() === 'active' ? { ...verified, role: user.role_user } : null;
+        }
     } catch {
         req.user = null;
     }

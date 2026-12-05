@@ -1,4 +1,5 @@
 const jwt = require("jsonwebtoken");
+const { randomUUID } = require("node:crypto");
 
 const ACCESS_TOKEN_TTL = "15m";
 const REFRESH_TOKEN_TTL = "5d";
@@ -23,7 +24,7 @@ const createAuthTokens = (user) => {
       { expiresIn: ACCESS_TOKEN_TTL }
     ),
     refreshToken: jwt.sign(
-      { ...claims, tokenType: "refresh" },
+      { ...claims, tokenType: "refresh", jti: randomUUID() },
       secret,
       { expiresIn: REFRESH_TOKEN_TTL }
     ),

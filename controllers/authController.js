@@ -1,21 +1,25 @@
 const authService = require("../services/authService");
+const crypto = require("node:crypto");
+const sessionConfig = require("../utils/sessionConfig");
 
 const authCookieOptions = (maxAge) => ({
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    secure: sessionConfig.secure,
+    sameSite: sessionConfig.sameSite,
     maxAge,
 });
 
 const setAuthCookies = (res, result) => {
     res.cookie('token', result.accessToken, authCookieOptions(15 * 60 * 1000));
     res.cookie('refreshToken', result.refreshToken, authCookieOptions(5 * 24 * 60 * 60 * 1000));
+    res.cookie('csrfToken', crypto.randomBytes(32).toString('hex'), { ...authCookieOptions(5 * 24 * 60 * 60 * 1000), httpOnly: false });
 };
 
 const clearAuthCookies = (res) => {
     const { maxAge, ...options } = authCookieOptions(undefined);
     res.clearCookie('token', options);
     res.clearCookie('refreshToken', options);
+    res.clearCookie('csrfToken', { ...options, httpOnly: false });
 };
 
 exports.register = async (req, res) => {
@@ -88,7 +92,8 @@ exports.refresh = async (req, res) => {
     }
 };
 
-exports.logout = (req, res) => {
+exports.logout = async (req, res) => {
+    await authService.logout(req.cookies?.refreshToken);
     clearAuthCookies(res);
     res.json({ message: "Đăng xuất thành công" });
 };

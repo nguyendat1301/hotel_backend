@@ -4,6 +4,14 @@ const { OAuth2Client } = require("google-auth-library");
 const authRepository = require("../repositories/authRepository");
 const emailService = require("./emailService");
 const { createAuthTokens, verifyTokenType } = require("../utils/authTokens");
+const isActive = (user) => user?.status_user?.toLowerCase() === "active";
+
+const persistLoginTokens = async (user) => {
+  const tokens = createAuthTokens(user);
+  const { exp } = verifyTokenType(tokens.refreshToken, "refresh");
+  await authRepository.storeRefreshToken(user.id, tokens.refreshToken, new Date(exp * 1000));
+  return tokens;
+};
 
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
@@ -57,7 +65,7 @@ const login = async ({ email, password }) => {
     return { notFound: true };
   }
 
-  if (user.status_user && user.status_user.toUpperCase() === 'INACTIVE') {
+  if (!isActive(user)) {
     return { inactive: true };
   }
 
@@ -71,7 +79,7 @@ const login = async ({ email, password }) => {
   }
 
   return {
-    ...createAuthTokens(user),
+    ...await persistLoginTokens(user),
     user: {
       id: user.id,
       user_name: user.user_name,
@@ -105,7 +113,7 @@ const googleLogin = async ({ credential }) => {
       user = await authRepository.getUserByEmail(email);
     }
 
-    if (user.status_user && user.status_user.toUpperCase() === 'INACTIVE') {
+    if (!isActive(user)) {
       throw new Error("Tài khoản của bạn đã bị vô hiệu hoá");
     }
     if (!process.env.JWT_SECRET) {
@@ -113,7 +121,7 @@ const googleLogin = async ({ credential }) => {
     }
 
     return {
-      ...createAuthTokens(user),
+      ...await persistLoginTokens(user),
       user: {
         id: user.id,
         user_name: user.user_name,
@@ -140,16 +148,18 @@ const refreshSession = async (refreshToken) => {
   }
 
   const user = await authRepository.getUserById(decoded.id);
-  if (!user || user.status_user?.toUpperCase() === "INACTIVE") {
+  if (!isActive(user) || !(await authRepository.hasRefreshToken(user.id, refreshToken))) {
     return { invalid: true };
   }
 
-  return {
-    ...createAuthTokens({
-      ...user,
-      role_user: user.role_user || decoded.role,
-    }),
-  };
+  const tokens = createAuthTokens({ ...user, role_user: user.role_user || decoded.role });
+  const { exp } = verifyTokenType(tokens.refreshToken, "refresh");
+  if (!(await authRepository.rotateRefreshToken(user.id, refreshToken, tokens.refreshToken, new Date(exp * 1000)))) return { invalid: true };
+  return tokens;
+};
+
+const logout = async (refreshToken) => {
+  if (refreshToken) await authRepository.revokeRefreshToken(refreshToken);
 };
 
 // Forgot Password
@@ -204,7 +214,7 @@ const resetPassword = async ({ token, newPassword }) => {
 };
 const getProfile = async (id) => {
   const user = await authRepository.getUserById(id);
-  if (!user || user.status_user?.toUpperCase() === "INACTIVE") {
+  if (!isActive(user)) {
     return null;
   }
   return user;
@@ -236,6 +246,7 @@ module.exports = {
   login,
   googleLogin,
   refreshSession,
+  logout,
   forgotPassword,
   resetPassword,
   getProfile,

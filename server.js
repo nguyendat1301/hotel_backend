@@ -3,6 +3,8 @@ const db = require('./db');
 const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
+const csrfProtection = require('./middleware/csrf');
+require('./utils/sessionConfig');
 const verifyToken = require('./middleware/auth');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
@@ -25,6 +27,7 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(cookieParser());
+app.use(csrfProtection);
 app.set('trust proxy', 1);
 
 

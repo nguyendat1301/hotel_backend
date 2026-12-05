@@ -35,6 +35,7 @@ describe("Authentication token lifetimes and purposes", () => {
     assert.equal(access.exp - access.iat, 15 * 60);
     assert.equal(refresh.tokenType, "refresh");
     assert.equal(refresh.exp - refresh.iat, 5 * 24 * 60 * 60);
+    assert.ok(refresh.jti);
   });
 
   it("does not accept an access token as a refresh token", () => {

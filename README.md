@@ -85,6 +85,8 @@ If `.env` does not exist, copy `.env.example` to `.env` (PowerShell: `Copy-Item 
 | `PORT_Server` | HTTP server port (for example, `5000`) |
 | `FRONTEND_URL` | Allowed frontend origin for credentialed CORS |
 | `JWT_SECRET` | Secret used to sign authentication tokens |
+| `AUTH_COOKIE_SECURE` | Must be `true` in production; enables Secure cookies |
+| `AUTH_COOKIE_SAME_SITE` | `lax`, `strict`, or `none`; set `none` for a cross-site frontend/API and use HTTPS |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google authentication |
 | `GEMINI_API_KEY` | Google Gemini API access |
 | `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL` | Chat and embedding models |
@@ -93,7 +95,7 @@ If `.env` does not exist, copy `.env.example` to `.env` (PowerShell: `Copy-Item 
 | `EMAIL_USER`, `EMAIL_PASS` | Email sender credentials |
 | `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD` | Local admin account created by the demo seed |
 
-After login, the API sets an HttpOnly access-token cookie (15 minutes) and refresh-token cookie (5 days). The frontend automatically calls `POST /api/refresh` and retries a request once when an access token expires. Login again after the refresh token expires.
+After login, the API sets an HttpOnly access-token cookie (15 minutes), a rotating refresh-token cookie (5 days), and a CSRF token cookie. Cookie-authenticated write requests must echo the CSRF value in `X-CSRF-Token`. Refresh tokens are stored as hashes and revoked on rotation or logout. Only accounts with `status_user=active` can authenticate or keep using protected endpoints. Production startup requires explicit `AUTH_COOKIE_SECURE=true` and `AUTH_COOKIE_SAME_SITE`; use HTTPS, and choose `none` only when the frontend and API are cross-site. The frontend automatically calls `POST /api/refresh` and retries a request once when an access token expires. Login again after the refresh token expires.
 
 > [!IMPORTANT]
 > The migrations below are for a new, empty application database. They create the core hotel tables and chatbot knowledge table; they do not upgrade an existing legacy schema. Back up existing data and plan a separate schema migration before using these scripts on a database that already contains application tables.
