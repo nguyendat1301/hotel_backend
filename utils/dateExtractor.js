@@ -324,13 +324,12 @@ function extractDateRange(text, history = [], referenceToday = null) {
     // Nếu không tìm thấy trong câu hiện tại, thử tìm trong lượt chat trước nếu phù hợp
     if (!checkIn && Array.isArray(history) && history.length > 0) {
         // Chỉ tìm trong tin nhắn user gần nhất nếu tin nhắn hiện tại có tính khẳng định/ngắn
-        const lastUserEntry = [...history].reverse().find((h) => h.role === 'user');
-        if (lastUserEntry && typeof lastUserEntry.parts?.[0]?.text === 'string') {
-            const lastText = lastUserEntry.parts[0].text;
-            // Kiểm tra xem message hiện tại có thể là câu bổ trợ không
-            if (lower.length < 15 && (lower.includes('được') || lower.includes('ok') || lower.includes('phòng'))) {
-                return extractDateRange(lastText, [], todayStr);
-            }
+        const previousUserEntries = history
+            .filter((entry) => entry?.role === 'user' && typeof entry.parts?.[0]?.text === 'string')
+            .reverse();
+        for (const entry of previousUserEntries) {
+            const previousDates = extractDateRange(entry.parts[0].text, [], todayStr);
+            if (previousDates.hasDates) return previousDates;
         }
     }
 

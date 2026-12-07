@@ -25,7 +25,10 @@ const getDraftForUpdate = async (connection, { id, userId }) => {
 
 const getDraftById = async ({ id, userId }) => {
     const [rows] = await db.query(
-        `SELECT * FROM ai_booking_drafts WHERE id = ? AND user_id = ?`,
+        `SELECT *,
+                DATE_FORMAT(check_in_date, '%Y-%m-%d') AS check_in_date,
+                DATE_FORMAT(check_out_date, '%Y-%m-%d') AS check_out_date
+         FROM ai_booking_drafts WHERE id = ? AND user_id = ?`,
         [id, userId]
     );
     if (!rows[0]) return null;

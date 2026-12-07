@@ -62,7 +62,7 @@ KHÔNG trực tiếp tạo đơn đặt phòng, thanh toán hoặc thao tác h�
 6. Nếu không có đủ thông tin, thành thật nói không biết và hướng dẫn:
    "Vui lòng liên hệ lễ tân qua +84 (0) 24 3456 7890 hoặc info@lakesidehotel.vn"
 7. QUY TẮC VỀ PHÒNG TRỐNG & ĐẶT PHÒNG:
-   - Khi có dữ liệu tình trạng phòng trống theo ngày cụ thể: Nêu rõ ngày nhận/trả phòng, số đêm lưu trú, các loại phòng CÒN TRỐNG kèm số lượng phòng còn và giá mỗi đêm. Nếu loại phòng nào HẾT PHÒNG, cũng nêu rõ để khách nắm được. Hướng dẫn khách có thể bấm nút "Đặt phòng" trên website hoặc liên hệ hotline để đặt giữ chỗ ngay.
+   - Khi có dữ liệu tình trạng phòng trống theo ngày cụ thể: Nêu rõ ngày nhận/trả phòng, số đêm lưu trú, các loại phòng CÒN TRỐNG kèm số lượng phòng còn và giá mỗi đêm. Nếu khách đã nêu rõ loại phòng, giá và số khách, xác nhận lại đúng lựa chọn đó và hướng dẫn khách bấm nút xác nhận đặt phòng mà hệ thống hiển thị sau câu trả lời.
    - Khi khách hỏi phòng trống nhưng CHƯA CUNG CẤP NGÀY: Giới thiệu ngắn gọn các hạng phòng hiện có và lịch sự hỏi khách dự định nhận phòng và trả phòng vào ngày nào (ví dụ: từ ngày DD/MM đến ngày DD/MM) để bạn kiểm tra số lượng phòng trống chính xác nhất theo thời gian thực.
    - Khi ngày khách đưa ra không hợp lệ (ngày trong quá khứ hoặc ngày nhận phòng sau ngày trả phòng): Lịch sự giải thích lý do và mời khách cung cấp lại khoảng ngày hợp lệ.
 8. Với câu hỏi ngoài phạm vi khách sạn: Lịch sự từ chối và hướng về dịch vụ của LakeSide Hotel.
@@ -186,24 +186,50 @@ const formatAvailabilityForPrompt = ({ checkIn, checkOut, nights, roomAvailabili
 };
 
 const extractGuestCount = (text) => {
-    const match = text.match(/(?:cho\s*)?(\\d+)\\s*(?:người|khách)/i);
+    const match = text.match(/(?:cho\s*)?(\d+)\s*(?:người|khách)/i);
     return match ? Number(match[1]) : 1;
 };
 
 const extractBudgetPerNight = (text) => {
-    const million = text.match(/(?:ngân sách|tầm|khoảng)?\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:triệu|tr)/i);
+    const million = text.match(/(?:ngân sách|tầm|khoảng)?\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|tr)/i);
     if (million) return Number(million[1].replace(',', '.')) * 1000000;
-    const vnd = text.match(/(\\d+(?:\\.\\d{3})*)\\s*(?:đồng|vnd)/i);
-    return vnd ? Number(vnd[1].replace(/\\./g, '')) : null;
+    const vnd = text.match(/(\d+(?:\.\d{3})*)\s*(?:đồng|vnd)/i);
+    return vnd ? Number(vnd[1].replace(/\./g, '')) : null;
 };
 
-const selectRoomsForDraft = (rooms, guestCount, budgetPerNight) => {
-    const eligible = rooms
+const normalizeRoomName = (value) => String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+const selectRoomsForDraft = (rooms, guestCount, budgetPerNight, requestedRoomName) => {
+    const normalizedRequested = normalizeRoomName(requestedRoomName);
+    const byRoomName = normalizedRequested
+        ? rooms.filter((room) => normalizeRoomName(room.room_name).includes(normalizedRequested) || normalizedRequested.includes(normalizeRoomName(room.room_name)))
+        : rooms;
+    const candidates = byRoomName.length ? byRoomName : rooms;
+    const exactBudget = budgetPerNight
+        ? candidates.filter((room) => Number(room.price_per_night) === budgetPerNight)
+        : [];
+    const eligible = (exactBudget.length ? exactBudget : candidates)
         .filter((room) => Number(room.max_guests || 2) >= guestCount)
         .filter((room) => !budgetPerNight || Number(room.price_per_night) <= budgetPerNight)
         .sort((a, b) => Number(a.price_per_night) - Number(b.price_per_night));
     return eligible.slice(0, 1);
 };
+
+const hasBookingIntent = (message, history) => {
+    if (/(?:đặt|chọn|lấy|giữ)\s*(?:cho tôi\s*)?.{0,40}phòng|(?:book|booking|tạo đơn)/i.test(message)) {
+        return true;
+    }
+
+    const lastAssistantMessage = [...history]
+        .reverse()
+        .find((entry) => entry?.role === 'model')
+        ?.parts?.[0]?.text || '';
+    return /^(?:có|đồng ý|được|vâng|ừ|ok(?:e)?|xác nhận|tiến hành)[!. ]*$/i.test(message.trim())
+        && /(?:đặt\s*phòng|xác nhận đặt phòng|booking)/i.test(lastAssistantMessage);
+};
+
+const shouldOfferBookingDraft = ({ conversationText, history, requestedRoomName }) =>
+    hasBookingIntent(conversationText, history) || Boolean(requestedRoomName);
 
 // ============================================================
 // HÀM CHÍNH: generateAnswer
@@ -223,6 +249,10 @@ async function generateAnswer(message, history = [], user = null) {
     // --- Bước 1: Phân loại intent & trích xuất ngày ---
     let { intent } = classifyIntent(message, history);
     const dateInfo = extractDateRange(message, history);
+    const conversationText = [
+        ...history.filter((entry) => entry?.role === 'user').map((entry) => entry.parts?.[0]?.text || ''),
+        message,
+    ].join(' ');
 
     // Nếu câu hỏi có chứa ngày tháng và có ngữ cảnh về phòng, ưu tiên intent availability
     if (dateInfo.hasDates && intent !== 'availability') {
@@ -357,11 +387,11 @@ async function generateAnswer(message, history = [], user = null) {
         throw new Error('Gemini trả về phản hồi rỗng');
     }
 
+    let bookingDraftNotice = null;
     if (
-        user?.id &&
+        intent === 'availability' &&
         dateInfo.hasDates &&
-        !dateInfo.error &&
-        /(?:đặt phòng|book|booking|giữ phòng|tạo đơn)/i.test(message)
+        !dateInfo.error
     ) {
         try {
             const availableRooms = await roomRepository.getAvailableRooms({
@@ -369,11 +399,22 @@ async function generateAnswer(message, history = [], user = null) {
                 checkOut: dateInfo.checkOut,
                 roomTypeId: null,
             });
-            const guestCount = extractGuestCount(message);
-            const budgetPerNight = extractBudgetPerNight(message);
-            const selected = selectRoomsForDraft(availableRooms, guestCount, budgetPerNight);
+            const guestCount = extractGuestCount(conversationText);
+            const budgetPerNight = extractBudgetPerNight(conversationText);
+            const requestedRoomName = availableRooms
+                .map((room) => room.room_name)
+                .sort((a, b) => String(b).length - String(a).length)
+                .find((roomName) => normalizeRoomName(conversationText).includes(normalizeRoomName(roomName)));
+            const shouldOfferDraft = shouldOfferBookingDraft({
+                conversationText,
+                history,
+                requestedRoomName,
+            });
+            const selected = selectRoomsForDraft(availableRooms, guestCount, budgetPerNight, requestedRoomName);
 
-            if (selected.length > 0) {
+            if (selected.length > 0 && shouldOfferDraft && !user?.id) {
+                bookingDraftNotice = 'Vui lòng đăng nhập để tạo và xác nhận đặt phòng qua chatbot.';
+            } else if (selected.length > 0 && shouldOfferDraft) {
                 bookingDraft = await aiBookingDraftService.createDraft({
                     user,
                     payload: {
@@ -387,13 +428,14 @@ async function generateAnswer(message, history = [], user = null) {
                 });
             }
         } catch (error) {
-            if (error.statusCode !== 409) {
-                console.error('[Chatbot] Booking draft error:', error.message);
-            }
+            console.error('[Chatbot] Booking draft error:', error.message);
+            bookingDraftNotice = error.statusCode === 409
+                ? 'Phòng vừa được đặt hết. Vui lòng kiểm tra lại tình trạng phòng.'
+                : 'Chưa thể tạo bản đặt phòng lúc này. Vui lòng thử lại sau.';
         }
     }
 
-    return { answer, sources, intent, bookingDraft };
+    return { answer, sources, intent, bookingDraft, bookingDraftNotice };
 }
 
 /**
@@ -414,4 +456,4 @@ async function checkGeminiConnection() {
     return true;
 }
 
-module.exports = { generateAnswer, checkGeminiConnection };
+module.exports = { generateAnswer, checkGeminiConnection, shouldOfferBookingDraft };

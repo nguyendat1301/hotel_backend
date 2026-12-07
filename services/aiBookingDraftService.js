@@ -83,6 +83,12 @@ const getDraft = async ({ id, user }) => {
     return { draft };
 };
 
+const validateDraftPaymentAmount = (paymentAmount, totalPrice) => {
+    const amount = Number(paymentAmount);
+    const total = Number(totalPrice);
+    return Number.isFinite(amount) && amount > 0 && amount <= total;
+};
+
 const confirmDraft = async ({ id, user, payload }) => {
     if (!user?.id) throw Object.assign(new Error('Bạn cần đăng nhập'), { statusCode: 401 });
 
@@ -105,6 +111,13 @@ const confirmDraft = async ({ id, user, payload }) => {
         if (new Date(draft.expires_at).getTime() < Date.now()) {
             await connection.rollback();
             return { unavailable: true, status: 'EXPIRED' };
+        }
+        if (!validateDraftPaymentAmount(payload.payment_amount, draft.total_price)) {
+            await connection.rollback();
+            throw Object.assign(
+                new Error('Vui lòng chọn thanh toán cọc hoặc thanh toán toàn bộ'),
+                { statusCode: 400 }
+            );
         }
         await aiBookingDraftRepository.markConfirming(connection, { id });
         await connection.commit();
@@ -132,7 +145,7 @@ const confirmDraft = async ({ id, user, payload }) => {
                 check_in_date: draft.check_in_date,
                 check_out_date: draft.check_out_date,
                 rooms,
-                payment_amount: 0,
+                payment_amount: Number(payload.payment_amount),
                 payment_method: 'transfer',
             },
         });
@@ -165,4 +178,10 @@ const cancelDraft = async ({ id, user }) => ({
     cancelled: await aiBookingDraftRepository.cancelDraft({ id, userId: user.id }),
 });
 
-module.exports = { createDraft, getDraft, confirmDraft, cancelDraft };
+module.exports = {
+    createDraft,
+    getDraft,
+    confirmDraft,
+    cancelDraft,
+    validateDraftPaymentAmount,
+};
