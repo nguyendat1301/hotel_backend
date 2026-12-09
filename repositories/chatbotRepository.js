@@ -187,6 +187,14 @@ const getRoomAvailabilityByDate = async (checkIn, checkOut) => {
                        AND b.check_in_date < ?
                        AND b.check_out_date > ?
                  )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM ai_booking_drafts d
+                     WHERE d.status IN ('PENDING', 'CONFIRMING')
+                       AND d.expires_at > NOW()
+                       AND d.check_in_date < ?
+                       AND d.check_out_date > ?
+                       AND JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
+                 )
                 THEN 1
             END) AS available_rooms
         FROM room_types rt
@@ -194,7 +202,7 @@ const getRoomAvailabilityByDate = async (checkIn, checkOut) => {
         GROUP BY rt.id, rt.room_name, rt.price_per_night, rt.max_guests, rt.description
         ORDER BY rt.price_per_night ASC, rt.room_name ASC
         `,
-        [checkOut, checkIn, checkOut, checkIn]
+        [checkOut, checkIn, checkOut, checkIn, checkOut, checkIn]
     );
     return rows;
 };
@@ -234,11 +242,19 @@ const getAvailableRoomTypesByDate = async (checkIn, checkOut) => {
                 AND b.check_in_date < ?
                 AND b.check_out_date > ?
           )
+          AND NOT EXISTS (
+              SELECT 1 FROM ai_booking_drafts d
+              WHERE d.status IN ('PENDING', 'CONFIRMING')
+                AND d.expires_at > NOW()
+                AND d.check_in_date < ?
+                AND d.check_out_date > ?
+                AND JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
+          )
         GROUP BY rt.id, rt.room_name, rt.price_per_night, rt.max_guests
         HAVING available_rooms > 0
         ORDER BY rt.price_per_night ASC
         `,
-        [checkOut, checkIn, checkOut, checkIn]
+        [checkOut, checkIn, checkOut, checkIn, checkOut, checkIn]
     );
     return rows;
 };

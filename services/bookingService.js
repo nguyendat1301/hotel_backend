@@ -49,7 +49,7 @@ const getAvailableRooms = async ({ check_in, check_out, room_type_id }) => {
   });
 };
 
-const createBooking = async ({ payload, user }) => {
+const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId }) => {
   // 1. Validate dates
   const checkInDate = payload.check_in_date || payload.checkInDate;
   const checkOutDate = payload.check_out_date || payload.checkOutDate;
@@ -131,7 +131,7 @@ const createBooking = async ({ payload, user }) => {
       }
 
       const pricePerNight = Number(roomInfo.price_per_night) || 0;
-      const subtotal = pricePerNight * nights;
+      const subtotal = Number((pricePerNight * nights).toFixed(2));
       calculatedTotalPrice += subtotal;
 
       roomDetailsToInsert.push({
@@ -144,18 +144,30 @@ const createBooking = async ({ payload, user }) => {
         guestCount: reqRoom.guestCount,
       });
     }
+    calculatedTotalPrice = Number(calculatedTotalPrice.toFixed(2));
 
     // 5. Check overlapping conflicts (now that rooms are locked, this check is race-condition safe)
     const conflict = await bookingRepository.hasBookingConflict(connection, {
       roomIds,
       checkInDate,
       checkOutDate,
+      excludeDraftId,
     });
 
     if (conflict) {
       throw new Error(
         `Phòng ${conflict.room_number || conflict.room_id} đã được đặt trong khoảng thời gian này`
       );
+    }
+
+    if (
+      expectedTotalPrice !== undefined
+      && Number(expectedTotalPrice) !== Number(calculatedTotalPrice)
+    ) {
+      throw Object.assign(new Error("Giá phòng đã thay đổi"), {
+        priceChanged: true,
+        currentTotalPrice: calculatedTotalPrice,
+      });
     }
 
     // 6. Ensure customer record

@@ -35,12 +35,16 @@ const chat = async (req, res) => {
         if (!Array.isArray(history)) {
             return res.status(400).json({ message: 'Lịch sử hội thoại không hợp lệ' });
         }
+        if (history.length > 20) {
+            return res.status(400).json({ message: 'Lịch sử hội thoại không được vượt quá 20 tin nhắn' });
+        }
 
         // --- Gọi RAG service ---
         const { answer, sources, intent, bookingDraft, bookingDraftNotice } = await generateAnswer(
             message.trim(),
             history,
-            req.user
+            req.user,
+            sessionId
         );
 
         return res.json({

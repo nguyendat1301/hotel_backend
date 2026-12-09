@@ -73,9 +73,17 @@ const getAvailableRooms = async ({ checkIn, checkOut, roomTypeId }) => {
           AND b.check_in_date < ?
           AND b.check_out_date > ?
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM ai_booking_drafts d
+        WHERE d.status IN ('PENDING', 'CONFIRMING')
+          AND d.expires_at > NOW()
+          AND d.check_in_date < ?
+          AND d.check_out_date > ?
+          AND JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
+      )
   `;
 
-  const params = [checkOut, checkIn, checkOut, checkIn];
+  const params = [checkOut, checkIn, checkOut, checkIn, checkOut, checkIn];
 
   if (roomTypeId) {
     query += ` AND r.room_type_id = ? `;
@@ -96,10 +104,12 @@ const getRoomsWithDetailsByIds = async (connection, roomIds) => {
        rt.room_name,
        rt.price_per_night,
        rt.max_guests,
+       rt.description,
        rt.image1
      FROM room r
      JOIN room_types rt ON r.room_type_id = rt.id
      WHERE r.id IN (?)
+     ORDER BY r.id
      FOR UPDATE`,
     [roomIds]
   );

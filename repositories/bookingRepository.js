@@ -1,6 +1,6 @@
 const db = require("../db");
 
-const hasBookingConflict = async (connection, { roomIds, checkInDate, checkOutDate }) => {
+const hasBookingConflict = async (connection, { roomIds, checkInDate, checkOutDate, excludeDraftId }) => {
   const ids = Array.isArray(roomIds) ? roomIds : [roomIds];
   if (ids.length === 0) return null;
 
@@ -19,7 +19,26 @@ const hasBookingConflict = async (connection, { roomIds, checkInDate, checkOutDa
     `,
     [ids, ids, checkOutDate, checkInDate]
   );
-  return rows.length > 0 ? rows[0] : null;
+  if (rows.length > 0) return rows[0];
+
+  const excludeDraftSql = excludeDraftId ? "AND d.id <> ?" : "";
+  const draftParams = [ids, checkOutDate, checkInDate];
+  if (excludeDraftId) draftParams.push(excludeDraftId);
+  const [draftRows] = await connection.query(
+    `SELECT r.id AS room_id, r.room_number
+     FROM room r
+     JOIN ai_booking_drafts d
+       ON JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
+     WHERE r.id IN (?)
+       AND d.status IN ('PENDING', 'CONFIRMING')
+       AND d.expires_at > NOW()
+       AND d.check_in_date < ?
+       AND d.check_out_date > ?
+       ${excludeDraftSql}
+     LIMIT 1`,
+    draftParams
+  );
+  return draftRows[0] || null;
 };
 
 const createBooking = async (

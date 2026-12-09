@@ -28,6 +28,13 @@ const confirm = async (req, res) => {
         const result = await service.confirmDraft({ id: req.params.id, user: req.user, payload: req.body });
         if (result.notFound) return res.status(404).json({ message: 'Không tìm thấy booking draft' });
         if (result.unavailable) return res.status(409).json({ message: `Booking draft không thể xác nhận`, status: result.status });
+        if (result.priceChanged) {
+            return res.status(409).json({
+                priceChanged: true,
+                total_price: result.totalPrice,
+                message: 'Giá phòng đã thay đổi. Vui lòng kiểm tra tổng tiền mới và xác nhận lại.',
+            });
+        }
         return res.json({ message: 'Đặt phòng thành công', bookingId: result.bookingId });
     } catch (error) {
         return sendServiceError(res, error);

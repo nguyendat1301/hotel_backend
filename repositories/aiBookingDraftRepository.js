@@ -1,7 +1,7 @@
 const db = require('../db');
 
-const createDraft = async ({ id, userId, checkInDate, checkOutDate, roomIds, guestCounts, totalPrice, expiresAt }) => {
-    await db.query(
+const createDraft = async ({ connection = db, id, userId, checkInDate, checkOutDate, roomIds, guestCounts, totalPrice, expiresAt }) => {
+    await connection.query(
         `INSERT INTO ai_booking_drafts
          (id, user_id, check_in_date, check_out_date, room_ids, guest_counts, total_price, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -53,7 +53,31 @@ const markConfirming = async (connection, { id }) => {
     );
 };
 
-const resetPending = async ({ id }) => {
+const updateDraftTotal = async (connection, { id, totalPrice }) => {
+    await connection.query(
+        `UPDATE ai_booking_drafts SET total_price = ? WHERE id = ?`,
+        [totalPrice, id]
+    );
+};
+
+const expireDraft = async ({ id, userId }) => {
+    await db.query(
+        `UPDATE ai_booking_drafts SET status = 'EXPIRED'
+         WHERE id = ? AND user_id = ? AND status IN ('PENDING', 'CONFIRMING') AND expires_at <= NOW()`,
+        [id, userId]
+    );
+};
+
+const resetPending = async ({ id, totalPrice }) => {
+    if (totalPrice !== undefined) {
+        await db.query(
+            `UPDATE ai_booking_drafts
+             SET status = 'PENDING', total_price = ?
+             WHERE id = ? AND status = 'CONFIRMING'`,
+            [totalPrice, id]
+        );
+        return;
+    }
     await db.query(
         `UPDATE ai_booking_drafts SET status = 'PENDING'
          WHERE id = ? AND status = 'CONFIRMING'`,
@@ -76,6 +100,8 @@ module.exports = {
     getDraftById,
     markConfirmed,
     markConfirming,
+    updateDraftTotal,
+    expireDraft,
     resetPending,
     cancelDraft,
 };

@@ -24,7 +24,8 @@ The React admin frontend is in [`hotel-admin`](../hotel-admin).
 - Availability checks, booking management, and full-payment processing.
 - Image uploads to Cloudinary and email notifications through Nodemailer.
 - Gemini chatbot with intent classification, semantic knowledge retrieval, and live room data.
-- Authenticated AI booking drafts that validate availability and can be confirmed or cancelled.
+- Gemini function tools for live availability, room types, booking drafts, and hotel policies.
+- Authenticated AI booking drafts that hold available rooms for up to 15 minutes, recheck current prices at confirmation, and can be confirmed or cancelled.
 - Rate limiting for authentication, password reset, and chatbot requests.
 
 ## Tech stack
@@ -173,7 +174,7 @@ All routes below are prefixed with `/api`. Protected routes require authenticati
 | Bookings | `GET /bookings/available-rooms`; `GET /bookings/dashboard/report`, `/bookings`; `GET /bookings/my-bookings`; `POST /bookings`; `PUT /bookings/:id/status`; `POST /bookings/:id/pay-full`; `DELETE /bookings/:id` | Availability public; booking actions authenticated; report, list, and delete admin |
 | Customers and users | `/customers`, `/customers/:id`; `/users`, `/users/:id` | Admin |
 | Chatbot | `GET /chatbot/knowledge`; `POST /chatbot`; `POST /chatbot/ingest`; `GET /chatbot/stats` | Knowledge and chat public (chat rate-limited); ingestion and stats admin |
-| AI booking drafts | `POST /ai/booking-drafts`; `GET /ai/booking-drafts/:id`; `POST /ai/booking-drafts/:id/confirm`, `/cancel` | Authenticated |
+| AI booking drafts | `POST /ai/booking-drafts`; `GET /ai/booking-drafts/:id`; `POST /ai/booking-drafts/:id/confirm`, `/cancel` | Authenticated; pending drafts temporarily hold their rooms and expire after 15 minutes |
 
 ## Available scripts
 
