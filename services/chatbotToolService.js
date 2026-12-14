@@ -5,8 +5,7 @@ const {
 const roomRepository = require('../repositories/roomRepository');
 const { HOTEL_KNOWLEDGE_CHUNKS } = require('../data/hotel_knowledge');
 const {
-    getUserBookingDetails,
-    validateToolDateRange,
+    parseBookingArgs,
     createBookingDraftTool,
 } = require('./chatbotBookingService');
 const { normalizeRoomName } = require('./chatbotPromptService');
@@ -22,6 +21,8 @@ const CHAT_TOOLS = [{
                     check_in_date: { type: Type.STRING, description: 'Ngày nhận phòng dạng YYYY-MM-DD' },
                     check_out_date: { type: Type.STRING, description: 'Ngày trả phòng dạng YYYY-MM-DD' },
                     guest_count: { type: Type.INTEGER, description: 'Tổng số khách' },
+                    room_type_id: { type: Type.INTEGER, description: 'ID loại phòng cần lọc, lấy từ get_room_types' },
+                    budget_per_night: { type: Type.NUMBER, description: 'Ngân sách tối đa mỗi đêm bằng VND' },
                 },
                 required: ['check_in_date', 'check_out_date'],
             },
@@ -40,10 +41,11 @@ const CHAT_TOOLS = [{
                     check_in_date: { type: Type.STRING, description: 'Ngày nhận phòng dạng YYYY-MM-DD' },
                     check_out_date: { type: Type.STRING, description: 'Ngày trả phòng dạng YYYY-MM-DD' },
                     guest_count: { type: Type.INTEGER, description: 'Số khách' },
+                    room_count: { type: Type.INTEGER, description: 'Số phòng khách muốn đặt (tùy chọn)' },
                     budget_per_night: { type: Type.NUMBER, description: 'Ngân sách tối đa mỗi đêm bằng VND' },
                     room_type_id: { type: Type.INTEGER, description: 'ID loại phòng khách đã chọn, lấy từ get_room_types' },
                 },
-                required: ['check_in_date', 'check_out_date', 'guest_count'],
+                required: ['check_in_date', 'check_out_date', 'guest_count', 'room_type_id'],
             },
         },
         {
@@ -82,19 +84,20 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
                     .map(({ title, content }) => ({ title, content })),
             };
         } else if (name === 'check_availability') {
-            const details = getUserBookingDetails(message, history);
-            const { dateInfo } = details;
-            if (!dateInfo.hasDates || dateInfo.error || !validateToolDateRange(dateInfo.checkIn, dateInfo.checkOut)) {
-                result = { available: false, error: 'invalid_or_missing_dates' };
+            const details = parseBookingArgs(args, { requireGuests: false });
+            if (!details.ok) {
+                result = { error: details.error };
             } else {
                 const rooms = await roomRepository.getAvailableRooms({
-                    checkIn: dateInfo.checkIn,
-                    checkOut: dateInfo.checkOut,
-                    roomTypeId: null,
+                    checkIn: details.checkIn,
+                    checkOut: details.checkOut,
+                    roomTypeId: details.roomTypeId,
                 });
-                const guestCount = details.guestCount;
+                const filteredRooms = rooms
+                    .filter((room) => !details.roomTypeId || Number(room.room_type_id) === details.roomTypeId)
+                    .filter((room) => !details.budgetPerNight || Number(room.price_per_night) <= details.budgetPerNight);
                 const grouped = new Map();
-                for (const room of rooms) {
+                for (const room of filteredRooms) {
                     const group = grouped.get(room.room_type_id) || {
                         room_type_id: Number(room.room_type_id),
                         room_name: room.room_name,
@@ -108,14 +111,14 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
                     grouped.set(room.room_type_id, group);
                 }
                 result = {
-                    check_in_date: dateInfo.checkIn,
-                    check_out_date: dateInfo.checkOut,
-                    guest_count: guestCount,
+                    check_in_date: details.checkIn,
+                    check_out_date: details.checkOut,
+                    guest_count: details.guestCount,
                     room_types: [...grouped.values()],
                 };
             }
         } else if (name === 'create_booking_draft') {
-            result = await createBookingDraftTool({ user, message, history, allowDraftCreation });
+            result = await createBookingDraftTool({ args, user, message, history, allowDraftCreation });
         } else {
             result = { error: 'Tool không được hỗ trợ.' };
         }

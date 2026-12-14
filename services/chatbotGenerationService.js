@@ -1,6 +1,6 @@
 require('dotenv').config();
 const { GoogleGenAI } = require('@google/genai');
-const { SYSTEM_PROMPT } = require('./chatbotPromptService');
+const { buildSystemPrompt } = require('./chatbotPromptService');
 const { CHAT_TOOLS, executeChatTool } = require('./chatbotToolService');
 
 const getModel = () => process.env.GEMINI_MODEL || 'gemini-3.8-flash';
@@ -39,7 +39,7 @@ const generateWithTools = async ({ ai, contents, user, message, history, session
                     model: getModel(),
                     contents,
                     config: {
-                        systemInstruction: SYSTEM_PROMPT,
+                        systemInstruction: buildSystemPrompt(),
                         maxOutputTokens: 600,
                         tools: CHAT_TOOLS,
                         toolConfig: { functionCallingConfig: { mode: 'AUTO' } },

@@ -10,6 +10,7 @@ const {
 const roomRepository = require("../repositories/roomRepository");
 const aiBookingDraftService = require("../services/aiBookingDraftService");
 const { validateDraftPaymentAmount } = aiBookingDraftService;
+const { buildSystemPrompt } = require("../services/chatbotPromptService");
 const { addDays } = require("../utils/dateExtractor");
 const { getTodayDateOnly } = require("../utils/dateOnly");
 
@@ -85,7 +86,43 @@ describe("chatbot booking tools", () => {
     assert.equal(toolCalls[0].name, "get_room_types");
   });
 
-  it("does not accept a model-supplied budget that the guest did not provide", async () => {
+  it("accepts budget_per_night from model args using relative dates", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 6,
+      room_type_id: 2,
+      room_name: "Deluxe",
+      price_per_night: 1500000,
+      max_guests: 2,
+    }];
+    let capturedPayload = null;
+    aiBookingDraftService.createDraft = async ({ payload }) => {
+      capturedPayload = payload;
+      return { id: "draft-budget", ...payload };
+    };
+
+    const result = await executeChatTool({
+      name: "create_booking_draft",
+      args: {
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        guest_count: 2,
+        room_type_id: 2,
+        budget_per_night: 2000000,
+      },
+      user: { id: 1 },
+      message: `Tôi muốn đặt phòng Deluxe từ ${checkIn} đến ${checkOut} cho 2 khách`,
+      history: [],
+    });
+
+    assert.equal(result.created, true);
+    assert.deepEqual(capturedPayload.room_ids, [6]);
+  });
+
+  it("requires room_type_id in create_booking_draft instead of auto-picking cheapest room", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
     let draftCreated = false;
     aiBookingDraftService.createDraft = async () => {
       draftCreated = true;
@@ -94,18 +131,17 @@ describe("chatbot booking tools", () => {
     const result = await executeChatTool({
       name: "create_booking_draft",
       args: {
-        check_in_date: "2026-12-10",
-        check_out_date: "2026-12-12",
+        check_in_date: checkIn,
+        check_out_date: checkOut,
         guest_count: 2,
-        budget_per_night: 5000000,
       },
       user: { id: 1 },
-      message: "Tôi muốn đặt phòng từ 10/12/2026 đến 12/12/2026 cho 2 khách",
+      message: `Tôi muốn đặt phòng từ ${checkIn} đến ${checkOut} cho 2 khách`,
       history: [],
     });
 
     assert.equal(result.created, false);
-    assert.ok(result.missing_information.includes("ngân sách mỗi đêm"));
+    assert.ok(result.missing_information.includes("loại phòng"));
     assert.equal(draftCreated, false);
   });
 
@@ -126,7 +162,13 @@ describe("chatbot booking tools", () => {
 
     const result = await executeChatTool({
       name: "create_booking_draft",
-      args: {},
+      args: {
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        guest_count: 2,
+        room_type_id: 2,
+        budget_per_night: 2000000,
+      },
       user: null,
       message: `Tôi muốn đặt phòng từ ${checkIn} đến ${checkOut} cho 2 khách, ngân sách 2 triệu mỗi đêm`,
       history: [],
@@ -142,13 +184,131 @@ describe("chatbot booking tools", () => {
 
     const result = await executeChatTool({
       name: "create_booking_draft",
-      args: {},
+      args: {
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        guest_count: 2,
+        room_type_id: 2,
+        budget_per_night: 2000000,
+      },
       user: { id: 1 },
       message: `Cách đặt phòng từ ${checkIn} đến ${checkOut} cho 2 khách, ngân sách 2 triệu mỗi đêm là thế nào?`,
       history: [],
     });
 
     assert.deepEqual(result, { created: false, confirmation_required: true });
+  });
+
+  it("includes today and Asia/Ho_Chi_Minh timezone in system prompt", () => {
+    const today = getTodayDateOnly();
+    const prompt = buildSystemPrompt(today);
+    assert.ok(prompt.includes(today));
+    assert.ok(prompt.includes("Asia/Ho_Chi_Minh"));
+  });
+
+  it("includes room_count in create_booking_draft schema", () => {
+    const createTool = CHAT_TOOLS[0].functionDeclarations.find(
+      (tool) => tool.name === "create_booking_draft"
+    );
+    assert.equal(createTool.parameters.properties.room_count.type, "INTEGER");
+  });
+
+  it("returns error without available: false when check_availability is missing dates", async () => {
+    const result = await executeChatTool({
+      name: "check_availability",
+      args: { guest_count: 2 },
+      user: { id: 1 },
+      message: "Còn phòng không?",
+      history: [],
+    });
+    assert.ok(result.error);
+    assert.equal("available" in result, false);
+  });
+
+  it("uses updated guest_count (4) from model args instead of earlier history (2)", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 11,
+      room_type_id: 2,
+      room_name: "Family",
+      price_per_night: 2000000,
+      max_guests: 4,
+    }];
+    let capturedPayload = null;
+    aiBookingDraftService.createDraft = async ({ payload }) => {
+      capturedPayload = payload;
+      return { id: "draft-4-guests", ...payload };
+    };
+
+    const result = await executeChatTool({
+      name: "create_booking_draft",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 4, room_type_id: 2 },
+      user: { id: 1 },
+      message: "Tôi muốn đặt phòng đổi sang 4 khách",
+      history: [{ role: "user", parts: [{ text: "Tôi muốn đặt phòng cho 2 khách" }] }],
+    });
+
+    assert.equal(result.created, true);
+    assert.deepEqual(capturedPayload.guest_counts, { 11: 4 });
+  });
+
+  it("does not misinterpret 'Khoảng 3 người' as a budget in check_availability", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 1);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 12,
+      room_type_id: 3,
+      room_name: "Deluxe",
+      price_per_night: 1500000,
+      max_guests: 3,
+    }];
+
+    const result = await executeChatTool({
+      name: "check_availability",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 3 },
+      user: null,
+      message: `Tìm phòng từ ${checkIn} đến ${checkOut} cho khoảng 3 người`,
+      history: [],
+    });
+
+    assert.equal(result.guest_count, 3);
+    assert.equal(result.room_types.length, 1);
+    assert.equal(result.room_types[0].room_name, "Deluxe");
+  });
+
+  it("reports selected room_type_id unavailable instead of switching to another type", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 20,
+      room_type_id: 1,
+      room_name: "Standard",
+      price_per_night: 900000,
+      max_guests: 2,
+    }];
+    let draftCreated = false;
+    aiBookingDraftService.createDraft = async () => {
+      draftCreated = true;
+    };
+
+    const result = await executeChatTool({
+      name: "create_booking_draft",
+      args: {
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        guest_count: 2,
+        room_type_id: 2,
+      },
+      user: { id: 1 },
+      message: "Tôi muốn đặt phòng Deluxe",
+      history: [],
+    });
+
+    assert.equal(result.created, false);
+    assert.equal(result.no_matching_room, true);
+    assert.equal(result.room_type_id, 2);
+    assert.equal(draftCreated, false);
   });
 });
 
