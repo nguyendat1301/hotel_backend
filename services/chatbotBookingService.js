@@ -110,16 +110,36 @@ const createBookingDraftTool = async ({ user, message, history, allowDraftCreati
         roomsByType.set(Number(room.room_type_id), list);
     }
     const options = [...roomsByType.values()].map((rooms) => {
-        const roomLimit = details.roomCount || rooms.length;
-        const selectedRooms = rooms.slice(0, roomLimit);
+        const byCapacity = [...rooms].sort((a, b) => (
+            Number(b.max_guests || 2) - Number(a.max_guests || 2)
+            || Number(a.price_per_night) - Number(b.price_per_night)
+        ));
+        const selectedRooms = details.roomCount
+            ? byCapacity.slice(0, details.roomCount)
+            : [];
+        if (!details.roomCount) {
+            let availableCapacity = 0;
+            for (const room of byCapacity) {
+                if (availableCapacity >= details.guestCount) break;
+                selectedRooms.push(room);
+                availableCapacity += Number(room.max_guests || 2);
+            }
+        }
+
         const selected = selectedRooms.map((room) => ({ id: Number(room.id), guestCount: 1 }));
         let remainingGuests = details.guestCount - selected.length;
-        for (const item of selected) {
-            const room = selectedRooms.find((candidate) => Number(candidate.id) === item.id);
-            const extraCapacity = Math.max(0, Number(room.max_guests || 2) - 1);
-            const assigned = Math.min(remainingGuests, extraCapacity);
-            item.guestCount += assigned;
-            remainingGuests -= assigned;
+        while (remainingGuests > 0) {
+            let assignedInRound = false;
+            for (const item of selected) {
+                const room = selectedRooms.find((candidate) => Number(candidate.id) === item.id);
+                if (item.guestCount < Number(room.max_guests || 2)) {
+                    item.guestCount += 1;
+                    remainingGuests -= 1;
+                    assignedInRound = true;
+                    if (remainingGuests === 0) break;
+                }
+            }
+            if (!assignedInRound) break;
         }
         return {
             selected,
@@ -129,7 +149,11 @@ const createBookingDraftTool = async ({ user, message, history, allowDraftCreati
                 return sum + Number(room.price_per_night);
             }, 0),
         };
-    }).filter((option) => option.remainingGuests === 0)
+    }).filter((option) => (
+        option.selected.length > 0
+        && (!details.roomCount || option.selected.length === details.roomCount)
+        && option.remainingGuests === 0
+    ))
         .sort((a, b) => a.cost - b.cost || a.selected.length - b.selected.length);
     if (!options.length) {
         return { created: false, no_matching_room: true };

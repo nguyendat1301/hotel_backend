@@ -95,15 +95,16 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
                 const guestCount = details.guestCount;
                 const grouped = new Map();
                 for (const room of rooms) {
-                    if (guestCount && Number(room.max_guests || 2) < guestCount) continue;
                     const group = grouped.get(room.room_type_id) || {
                         room_type_id: Number(room.room_type_id),
                         room_name: room.room_name,
                         price_per_night: Number(room.price_per_night),
                         max_guests: Number(room.max_guests),
                         available_rooms: 0,
+                        total_capacity: 0,
                     };
                     group.available_rooms += 1;
+                    group.total_capacity += Number(room.max_guests || 2);
                     grouped.set(room.room_type_id, group);
                 }
                 result = {
