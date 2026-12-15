@@ -1,7 +1,8 @@
 const jwt = require('jsonwebtoken');
+const authRepository = require('../repositories/authRepository');
 
-module.exports = (req, res, next) => {
-    let token = req.cookies.token;
+module.exports = async (req, res, next) => {
+    let token = req.cookies?.token;
     if (!token) {
         const authHeader = req.headers.authorization;
         if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -17,9 +18,14 @@ module.exports = (req, res, next) => {
         const secret = process.env.JWT_SECRET;
         if (!secret) throw new Error("JWT_SECRET is not defined");
         const verified = jwt.verify(token, secret);
-        req.user = verified;
-        next();
+        if (verified.tokenType !== 'access') {
+            return res.status(401).json({ message: "Access token không hợp lệ" });
+        }
+        const user = await authRepository.getUserById(verified.id);
+        if (!user || user.status_user?.toLowerCase() !== 'active') return res.status(401).json({ message: "Tài khoản không hoạt động" });
+        req.user = { ...verified, role: user.role_user };
+        return next();
     } catch (err) {
-        res.status(401).json({ message: "Token không hợp lệ hoặc đã hết hạn" });
+        return res.status(401).json({ message: "Token không hợp lệ hoặc đã hết hạn" });
     }
 };

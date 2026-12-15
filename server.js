@@ -3,6 +3,8 @@ const db = require('./db');
 const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
+const csrfProtection = require('./middleware/csrf');
+require('./utils/sessionConfig');
 const verifyToken = require('./middleware/auth');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
@@ -11,6 +13,7 @@ const roomRoutes = require('./routes/roomRoutes');
 const bookingRoutes = require('./routes/bookingRoutes');
 const customerRoutes = require('./routes/customerRoute');
 const chatbotRoute = require('./routes/chatbotRoute')
+const aiBookingDraftRoutes = require('./routes/aiBookingDraftRoutes');
 const { checkGeminiConnection } = require('./services/chatbotService');
 
 const app = express();
@@ -24,6 +27,7 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(cookieParser());
+app.use(csrfProtection);
 app.set('trust proxy', 1);
 
 
@@ -33,6 +37,7 @@ app.use('/api/room-types', roomTypeRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/chatbot', chatbotRoute);
+app.use('/api/ai', aiBookingDraftRoutes);
 app.use('/api', authRoutes);
 
 

@@ -119,6 +119,12 @@ exports.updateBookingStatus = async (req, res) => {
     if (result.forbidden) {
       return res.status(403).json({ message: "Bạn không có quyền cập nhật booking này" });
     }
+    if (result.invalidStatus) {
+      return res.status(400).json({ message: "Trạng thái booking không hợp lệ" });
+    }
+    if (result.invalidTransition) {
+      return res.status(409).json({ message: "Không thể chuyển booking sang trạng thái này" });
+    }
 
     res.json({ message: "Cập nhật thành công" });
 

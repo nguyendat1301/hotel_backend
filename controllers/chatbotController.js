@@ -35,11 +35,24 @@ const chat = async (req, res) => {
         if (!Array.isArray(history)) {
             return res.status(400).json({ message: 'Lịch sử hội thoại không hợp lệ' });
         }
+        if (history.length > 20) {
+            return res.status(400).json({ message: 'Lịch sử hội thoại không được vượt quá 20 tin nhắn' });
+        }
 
         // --- Gọi RAG service ---
-        const { answer, sources, intent } = await generateAnswer(
+        const {
+            answer,
+            sources,
+            intent,
+            bookingDraft,
+            bookingProposal,
+            bookingDraftNotice,
+            proposalCancelled = false,
+        } = await generateAnswer(
             message.trim(),
-            history
+            history,
+            req.user,
+            sessionId
         );
 
         return res.json({
@@ -47,6 +60,10 @@ const chat = async (req, res) => {
             sources,       // [{title, category}] – frontend hiển thị nguồn tham khảo
             intent,        // Thông tin debug (optional)
             sessionId: sessionId || null,
+            bookingDraft,
+            bookingProposal: bookingProposal || null,
+            bookingDraftNotice,
+            proposalCancelled,
         });
 
     } catch (error) {

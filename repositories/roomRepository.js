@@ -45,7 +45,7 @@ const updateRoom = async ({ id, room_number, room_type_id, status }) => {
   );
 };
 
-const getAvailableRooms = async ({ checkIn, checkOut, roomTypeId }) => {
+const getAvailableRooms = async ({ checkIn, checkOut, roomTypeId, excludeUserId }) => {
   let query = `
     SELECT 
       r.*,
@@ -73,9 +73,19 @@ const getAvailableRooms = async ({ checkIn, checkOut, roomTypeId }) => {
           AND b.check_in_date < ?
           AND b.check_out_date > ?
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM ai_booking_drafts d
+        WHERE d.status IN ('PENDING', 'CONFIRMING')
+          AND d.expires_at > NOW()
+          AND d.check_in_date < ?
+          AND d.check_out_date > ?
+          ${excludeUserId ? "AND NOT (d.user_id = ? AND d.status = 'PENDING')" : ""}
+          AND JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
+      )
   `;
 
-  const params = [checkOut, checkIn, checkOut, checkIn];
+  const params = [checkOut, checkIn, checkOut, checkIn, checkOut, checkIn];
+  if (excludeUserId) params.push(excludeUserId);
 
   if (roomTypeId) {
     query += ` AND r.room_type_id = ? `;
@@ -96,10 +106,12 @@ const getRoomsWithDetailsByIds = async (connection, roomIds) => {
        rt.room_name,
        rt.price_per_night,
        rt.max_guests,
+       rt.description,
        rt.image1
      FROM room r
      JOIN room_types rt ON r.room_type_id = rt.id
      WHERE r.id IN (?)
+     ORDER BY r.id
      FOR UPDATE`,
     [roomIds]
   );
@@ -110,10 +122,11 @@ const deleteRoom = async (id) => {
   await db.query("DELETE FROM room WHERE id=?", [id]);
 };
 
-const updateRoomStatusByBookingId = async ({ bookingId, roomStatus }) => {
-  await db.query(
+const updateRoomStatusByBookingId = async (connection, { bookingId, roomStatus }) => {
+  await connection.query(
     `UPDATE room SET status = ?
-     WHERE id IN (
+     WHERE LOWER(COALESCE(status, '')) <> 'maintenance'
+       AND id IN (
        SELECT room_id FROM booking_details WHERE booking_id = ?
        UNION
        SELECT room_id FROM bookings WHERE id = ? AND room_id IS NOT NULL

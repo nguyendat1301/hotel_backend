@@ -1,6 +1,6 @@
 const db = require("../db");
 
-const hasBookingConflict = async (connection, { roomIds, checkInDate, checkOutDate }) => {
+const hasBookingConflict = async (connection, { roomIds, checkInDate, checkOutDate, excludeDraftId }) => {
   const ids = Array.isArray(roomIds) ? roomIds : [roomIds];
   if (ids.length === 0) return null;
 
@@ -19,7 +19,26 @@ const hasBookingConflict = async (connection, { roomIds, checkInDate, checkOutDa
     `,
     [ids, ids, checkOutDate, checkInDate]
   );
-  return rows.length > 0 ? rows[0] : null;
+  if (rows.length > 0) return rows[0];
+
+  const excludeDraftSql = excludeDraftId ? "AND d.id <> ?" : "";
+  const draftParams = [ids, checkOutDate, checkInDate];
+  if (excludeDraftId) draftParams.push(excludeDraftId);
+  const [draftRows] = await connection.query(
+    `SELECT r.id AS room_id, r.room_number
+     FROM room r
+     JOIN ai_booking_drafts d
+       ON JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
+     WHERE r.id IN (?)
+       AND d.status IN ('PENDING', 'CONFIRMING')
+       AND d.expires_at > NOW()
+       AND d.check_in_date < ?
+       AND d.check_out_date > ?
+       ${excludeDraftSql}
+     LIMIT 1`,
+    draftParams
+  );
+  return draftRows[0] || null;
 };
 
 const createBooking = async (
@@ -139,21 +158,22 @@ const countBookings = async ({ whereSql, params }) => {
   return total;
 };
 
-const updateBookingStatus = async ({ id, status }) => {
-  await db.query(`UPDATE bookings SET status = ? WHERE id = ?`, [status, id]);
-};
-
-const getBookingOwnerUserId = async (id) => {
-  const [[booking]] = await db.query(
+const getBookingForStatusUpdate = async (connection, id) => {
+  const [[booking]] = await connection.query(
     `
-      SELECT c.user_id
+      SELECT b.status, c.user_id
       FROM bookings b
       JOIN customers c ON c.id = b.customer_id
       WHERE b.id = ?
+      FOR UPDATE
     `,
     [id]
   );
   return booking || null;
+};
+
+const updateBookingStatus = async (connection, { id, status }) => {
+  await connection.query(`UPDATE bookings SET status = ? WHERE id = ?`, [status, id]);
 };
 
 const getBookingTotalById = async (connection, id) => {
@@ -163,6 +183,7 @@ const getBookingTotalById = async (connection, id) => {
       FROM bookings b
       JOIN customers c ON c.id = b.customer_id
       WHERE b.id = ?
+      FOR UPDATE
     `,
     [id]
   );
@@ -254,7 +275,7 @@ module.exports = {
   getBookings,
   countBookings,
   updateBookingStatus,
-  getBookingOwnerUserId,
+  getBookingForStatusUpdate,
   getBookingTotalById,
   getBookingDetailsForEmail,
   deleteBooking,

@@ -49,7 +49,7 @@ const getAvailableRooms = async ({ check_in, check_out, room_type_id }) => {
   });
 };
 
-const createBooking = async ({ payload, user }) => {
+const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId }) => {
   // 1. Validate dates
   const checkInDate = payload.check_in_date || payload.checkInDate;
   const checkOutDate = payload.check_out_date || payload.checkOutDate;
@@ -131,7 +131,7 @@ const createBooking = async ({ payload, user }) => {
       }
 
       const pricePerNight = Number(roomInfo.price_per_night) || 0;
-      const subtotal = pricePerNight * nights;
+      const subtotal = Number((pricePerNight * nights).toFixed(2));
       calculatedTotalPrice += subtotal;
 
       roomDetailsToInsert.push({
@@ -144,18 +144,30 @@ const createBooking = async ({ payload, user }) => {
         guestCount: reqRoom.guestCount,
       });
     }
+    calculatedTotalPrice = Number(calculatedTotalPrice.toFixed(2));
 
     // 5. Check overlapping conflicts (now that rooms are locked, this check is race-condition safe)
     const conflict = await bookingRepository.hasBookingConflict(connection, {
       roomIds,
       checkInDate,
       checkOutDate,
+      excludeDraftId,
     });
 
     if (conflict) {
       throw new Error(
         `Phòng ${conflict.room_number || conflict.room_id} đã được đặt trong khoảng thời gian này`
       );
+    }
+
+    if (
+      expectedTotalPrice !== undefined
+      && Number(expectedTotalPrice) !== Number(calculatedTotalPrice)
+    ) {
+      throw Object.assign(new Error("Giá phòng đã thay đổi"), {
+        priceChanged: true,
+        currentTotalPrice: calculatedTotalPrice,
+      });
     }
 
     // 6. Ensure customer record
@@ -327,31 +339,78 @@ const canAccessBooking = (user, ownerUserId) =>
     String(ownerUserId) === String(user.id));
 
 const updateBookingStatus = async ({ id, status, user }) => {
-  const booking = await bookingRepository.getBookingOwnerUserId(id);
-  if (!booking) return { notFound: true };
-  if (!canAccessBooking(user, booking.user_id)) {
-    return { forbidden: true };
-  }
+  const requestedStatus = String(status || "").trim().toLowerCase();
+  const statusValues = {
+    booked: "BOOKED",
+    checked_in: "checked_in",
+    checked_out: "checked_out",
+    cancelled: "cancelled",
+  };
+  if (!statusValues[requestedStatus]) return { invalidStatus: true };
 
-  await bookingRepository.updateBookingStatus({ id, status });
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
 
-  const lowerStatus = status.toLowerCase();
+    const booking = await bookingRepository.getBookingForStatusUpdate(connection, id);
+    if (!booking) {
+      await connection.rollback();
+      return { notFound: true };
+    }
 
-  if (lowerStatus === "checked_in") {
-    await roomRepository.updateRoomStatusByBookingId({
-      bookingId: id,
-      roomStatus: "occupied",
+    if (!canAccessBooking(user, booking.user_id)) {
+      await connection.rollback();
+      return { forbidden: true };
+    }
+
+    const currentStatus = String(booking.status || "").toLowerCase();
+    const isAdmin = String(user?.role || "").toLowerCase().trim() === "admin";
+    if (!isAdmin && requestedStatus !== "cancelled") {
+      await connection.rollback();
+      return { forbidden: true };
+    }
+
+    if (currentStatus === requestedStatus) {
+      await connection.rollback();
+      return {};
+    }
+
+    const allowedTransitions = {
+      booked: ["checked_in", "cancelled"],
+      checked_in: ["checked_out"],
+      checked_out: [],
+      cancelled: [],
+    };
+    if (!allowedTransitions[currentStatus]?.includes(requestedStatus)) {
+      await connection.rollback();
+      return { invalidTransition: true };
+    }
+
+    await bookingRepository.updateBookingStatus(connection, {
+      id,
+      status: statusValues[requestedStatus],
     });
-  }
 
-  if (lowerStatus === "checked_out" || lowerStatus === "cancelled") {
-    await roomRepository.updateRoomStatusByBookingId({
-      bookingId: id,
-      roomStatus: "available",
-    });
-  }
+    if (requestedStatus === "checked_in") {
+      await roomRepository.updateRoomStatusByBookingId(connection, {
+        bookingId: id,
+        roomStatus: "occupied",
+      });
+    } else if (requestedStatus === "checked_out" || requestedStatus === "cancelled") {
+      await roomRepository.updateRoomStatusByBookingId(connection, {
+        bookingId: id,
+        roomStatus: "available",
+      });
+    }
 
-  return {};
+    await connection.commit();
+    return {};
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 };
 
 const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
@@ -394,7 +453,7 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
     // Send confirmation email
     if (bookingDetails) {
       try {
-        emailService.sendBookingConfirmation(bookingDetails.email, {
+        await emailService.sendBookingConfirmation(bookingDetails.email, {
           ...bookingDetails,
           paymentStatus: "PAID",
         });
