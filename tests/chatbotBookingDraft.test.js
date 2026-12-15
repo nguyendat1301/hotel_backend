@@ -1,5 +1,6 @@
 const { afterEach, describe, it } = require("node:test");
 const assert = require("node:assert/strict");
+const db = require("../db");
 const {
   CHAT_TOOLS,
   executeChatTool,
@@ -11,15 +12,23 @@ const roomRepository = require("../repositories/roomRepository");
 const aiBookingDraftService = require("../services/aiBookingDraftService");
 const { validateDraftPaymentAmount } = aiBookingDraftService;
 const { buildSystemPrompt } = require("../services/chatbotPromptService");
+const {
+  isExplicitConfirmation,
+  confirmBookingProposal,
+} = require("../services/chatbotBookingService");
+const proposalStore = require("../services/chatbotProposalStore");
 const { addDays } = require("../utils/dateExtractor");
 const { getTodayDateOnly } = require("../utils/dateOnly");
 
 const originalGetAvailableRooms = roomRepository.getAvailableRooms;
 const originalCreateDraft = aiBookingDraftService.createDraft;
+const originalDbQuery = db.query;
 
 afterEach(() => {
   roomRepository.getAvailableRooms = originalGetAvailableRooms;
   aiBookingDraftService.createDraft = originalCreateDraft;
+  db.query = originalDbQuery;
+  proposalStore.clearAllProposals();
 });
 
 describe("chatbot booking tools", () => {
@@ -86,7 +95,7 @@ describe("chatbot booking tools", () => {
     assert.equal(toolCalls[0].name, "get_room_types");
   });
 
-  it("accepts budget_per_night from model args using relative dates", async () => {
+  it("accepts budget_per_night from model args using relative dates and returns proposal", async () => {
     const checkIn = addDays(getTodayDateOnly(), 2);
     const checkOut = addDays(checkIn, 2);
     roomRepository.getAvailableRooms = async () => [{
@@ -96,10 +105,9 @@ describe("chatbot booking tools", () => {
       price_per_night: 1500000,
       max_guests: 2,
     }];
-    let capturedPayload = null;
-    aiBookingDraftService.createDraft = async ({ payload }) => {
-      capturedPayload = payload;
-      return { id: "draft-budget", ...payload };
+    let draftCreated = false;
+    aiBookingDraftService.createDraft = async () => {
+      draftCreated = true;
     };
 
     const result = await executeChatTool({
@@ -112,12 +120,17 @@ describe("chatbot booking tools", () => {
         budget_per_night: 2000000,
       },
       user: { id: 1 },
+      sessionId: "sess-budget",
       message: `Tôi muốn đặt phòng Deluxe từ ${checkIn} đến ${checkOut} cho 2 khách`,
       history: [],
     });
 
-    assert.equal(result.created, true);
-    assert.deepEqual(capturedPayload.room_ids, [6]);
+    assert.equal(result.created, false);
+    assert.equal(result.proposed, true);
+    assert.deepEqual(result.bookingProposal.room_ids, [6]);
+    assert.equal("user_id" in result.bookingProposal, false);
+    assert.equal("session_id" in result.bookingProposal, false);
+    assert.equal(draftCreated, false);
   });
 
   it("requires room_type_id in create_booking_draft instead of auto-picking cheapest room", async () => {
@@ -174,13 +187,24 @@ describe("chatbot booking tools", () => {
       history: [],
     });
 
-    assert.deepEqual(result, { created: false, requires_login: true });
+    assert.deepEqual(result, { created: false, proposed: false, requires_login: true });
     assert.equal(draftCreated, false);
   });
 
   it("does not reserve rooms for a guest who is only asking how booking works", async () => {
     const checkIn = addDays(getTodayDateOnly(), 1);
     const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 5,
+      room_type_id: 2,
+      room_name: "Deluxe",
+      price_per_night: 1500000,
+      max_guests: 2,
+    }];
+    let draftCreated = false;
+    aiBookingDraftService.createDraft = async () => {
+      draftCreated = true;
+    };
 
     const result = await executeChatTool({
       name: "create_booking_draft",
@@ -192,11 +216,13 @@ describe("chatbot booking tools", () => {
         budget_per_night: 2000000,
       },
       user: { id: 1 },
+      sessionId: "sess-ask",
       message: `Cách đặt phòng từ ${checkIn} đến ${checkOut} cho 2 khách, ngân sách 2 triệu mỗi đêm là thế nào?`,
       history: [],
     });
 
-    assert.deepEqual(result, { created: false, confirmation_required: true });
+    assert.equal(result.created, false);
+    assert.equal(draftCreated, false);
   });
 
   it("includes today and Asia/Ho_Chi_Minh timezone in system prompt", () => {
@@ -235,22 +261,20 @@ describe("chatbot booking tools", () => {
       price_per_night: 2000000,
       max_guests: 4,
     }];
-    let capturedPayload = null;
-    aiBookingDraftService.createDraft = async ({ payload }) => {
-      capturedPayload = payload;
-      return { id: "draft-4-guests", ...payload };
-    };
 
     const result = await executeChatTool({
       name: "create_booking_draft",
       args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 4, room_type_id: 2 },
       user: { id: 1 },
+      sessionId: "sess-4-guests",
       message: "Tôi muốn đặt phòng đổi sang 4 khách",
       history: [{ role: "user", parts: [{ text: "Tôi muốn đặt phòng cho 2 khách" }] }],
     });
 
-    assert.equal(result.created, true);
-    assert.deepEqual(capturedPayload.guest_counts, { 11: 4 });
+    assert.equal(result.created, false);
+    assert.equal(result.proposed, true);
+    assert.equal(result.bookingProposal.guest_count, 4);
+    assert.deepEqual(result.bookingProposal.guest_counts, { 11: 4 });
   });
 
   it("does not misinterpret 'Khoảng 3 người' as a budget in check_availability", async () => {
@@ -301,6 +325,7 @@ describe("chatbot booking tools", () => {
         room_type_id: 2,
       },
       user: { id: 1 },
+      sessionId: "sess-soldout",
       message: "Tôi muốn đặt phòng Deluxe",
       history: [],
     });
@@ -309,6 +334,463 @@ describe("chatbot booking tools", () => {
     assert.equal(result.no_matching_room, true);
     assert.equal(result.room_type_id, 2);
     assert.equal(draftCreated, false);
+  });
+
+  it("re-confirms a changed guest count while excluding the user's existing hold", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const user = { id: 15 };
+    const room = {
+      id: 21,
+      room_type_id: 2,
+      room_name: "Suite",
+      price_per_night: 2000000,
+      max_guests: 4,
+    };
+    const availabilityCalls = [];
+    let hasOwnHold = false;
+    roomRepository.getAvailableRooms = async (filters) => {
+      availabilityCalls.push(filters);
+      return !hasOwnHold || filters.excludeUserId === user.id ? [room] : [];
+    };
+    aiBookingDraftService.createDraft = async ({ payload }) => {
+      hasOwnHold = true;
+      return { id: `draft-${payload.guest_counts[21]}`, ...payload };
+    };
+
+    const initialProposal = await executeChatTool({
+      name: "create_booking_draft",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 2, room_type_id: 2 },
+      user,
+      sessionId: "sess-change-guests",
+      message: "Đặt phòng Suite cho 2 người",
+    });
+    const initialDraft = await confirmBookingProposal({
+      proposalId: initialProposal.bookingProposal.id,
+      user,
+    });
+    assert.equal(initialDraft.confirmed, true);
+
+    const updatedProposal = await executeChatTool({
+      name: "create_booking_draft",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 4, room_type_id: 2 },
+      user,
+      sessionId: "sess-change-guests",
+      message: "ok nhưng 4 người",
+    });
+    assert.equal(updatedProposal.proposed, true);
+    assert.equal(updatedProposal.bookingProposal.guest_count, 4);
+
+    const updatedDraft = await confirmBookingProposal({
+      proposalId: updatedProposal.bookingProposal.id,
+      user,
+    });
+    assert.equal(updatedDraft.confirmed, true);
+    assert.equal(availabilityCalls.length, 4);
+    assert.ok(availabilityCalls.every((call) => call.excludeUserId === user.id));
+  });
+
+  it("ignores only the current user's PENDING draft when checking availability", async () => {
+    const queries = [];
+    db.query = async (query, params) => {
+      queries.push({ query, params });
+      return [[], []];
+    };
+
+    const filters = {
+      checkIn: "2027-01-10",
+      checkOut: "2027-01-12",
+      roomTypeId: 2,
+    };
+    await roomRepository.getAvailableRooms(filters);
+    await roomRepository.getAvailableRooms({ ...filters, excludeUserId: 15 });
+
+    const [withoutExclude, withExclude] = queries;
+    assert.doesNotMatch(withoutExclude.query, /AND NOT \(d\.user_id = \?/);
+    assert.match(withoutExclude.query, /d\.status IN \('PENDING', 'CONFIRMING'\)/);
+    assert.deepEqual(withoutExclude.params, [
+      "2027-01-12", "2027-01-10", "2027-01-12", "2027-01-10",
+      "2027-01-12", "2027-01-10", 2,
+    ]);
+    assert.match(withExclude.query, /AND NOT \(d\.user_id = \? AND d\.status = 'PENDING'\)/);
+    assert.match(withExclude.query, /d\.status IN \('PENDING', 'CONFIRMING'\)/);
+    assert.deepEqual(withExclude.params, [
+      "2027-01-12", "2027-01-10", "2027-01-12", "2027-01-10",
+      "2027-01-12", "2027-01-10", 15, 2,
+    ]);
+
+    const ignoredByExcludePredicate = (draft) => !(
+      draft.user_id === withExclude.params[6] && draft.status === "PENDING"
+    );
+    assert.equal(ignoredByExcludePredicate({ user_id: 15, status: "PENDING" }), false);
+    assert.equal(ignoredByExcludePredicate({ user_id: 15, status: "CONFIRMING" }), true);
+  });
+
+  it("does not create a proposal when message is negated ('Tôi không muốn đặt phòng')", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const result = await executeChatTool({
+      name: "create_booking_draft",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 2, room_type_id: 2 },
+      user: { id: 1 },
+      sessionId: "sess-neg",
+      message: "Tôi không muốn đặt phòng",
+      history: [],
+    });
+
+    assert.equal(result.created, false);
+    assert.equal(result.proposed, false);
+    assert.equal(result.cancelled_by_user, true);
+    assert.equal(proposalStore.getActiveProposalForSession({ userId: 1, sessionId: "sess-neg" }), null);
+  });
+
+  it("requires sessionId before creating a proposal", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const result = await executeChatTool({
+      name: "create_booking_draft",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 2, room_type_id: 2 },
+      user: { id: 1 },
+      sessionId: "",
+      message: "Đặt phòng Deluxe",
+      history: [],
+    });
+
+    assert.equal(result.created, false);
+    assert.equal(result.proposed, false);
+    assert.match(result.error, /sessionId/i);
+  });
+
+  it("classifies confirmation phrases strictly", () => {
+    assert.equal(isExplicitConfirmation("ok"), true);
+    assert.equal(isExplicitConfirmation("cho mình đặt nhé"), true);
+    assert.equal(isExplicitConfirmation("không ok"), false);
+    assert.equal(isExplicitConfirmation("ok nhưng đổi sang 4 người"), false);
+    assert.equal(isExplicitConfirmation("Tôi không muốn đặt phòng"), false);
+  });
+
+  it("confirms Deluxe proposal directly from server state when guest replies 'ok' on next turn (no Gemini call)", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const deluxeRoom = {
+      id: 30,
+      room_type_id: 2,
+      room_name: "Deluxe",
+      price_per_night: 1500000,
+      max_guests: 2,
+    };
+    roomRepository.getAvailableRooms = async () => [deluxeRoom];
+    const proposed = await executeChatTool({
+      name: "create_booking_draft",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 2, room_type_id: 2 },
+      user: { id: 5 },
+      sessionId: "sess-deluxe",
+      message: "Mình muốn đặt phòng Deluxe",
+      history: [],
+    });
+    assert.equal(proposed.proposed, true);
+
+    let capturedPayload = null;
+    aiBookingDraftService.createDraft = async ({ payload }) => {
+      capturedPayload = payload;
+      return { id: "draft-deluxe", ...payload };
+    };
+
+    // Pass empty GEMINI_API_KEY implicitly: generateAnswer must NOT call Gemini when confirming an active proposal.
+    const confirmed = await generateAnswer("ok", [], { id: 5 }, "sess-deluxe");
+    assert.equal(confirmed.bookingDraft.id, "draft-deluxe");
+    assert.deepEqual(capturedPayload.room_ids, [30]);
+    assert.equal(capturedPayload.check_in_date, checkIn);
+    assert.equal(capturedPayload.check_out_date, checkOut);
+  });
+
+  it("confirms active proposal when guest says 'cho mình đặt nhé'", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 31,
+      room_type_id: 2,
+      room_name: "Deluxe",
+      price_per_night: 1500000,
+      max_guests: 2,
+    }];
+    await executeChatTool({
+      name: "create_booking_draft",
+      args: { check_in_date: checkIn, check_out_date: checkOut, guest_count: 2, room_type_id: 2 },
+      user: { id: 5 },
+      sessionId: "sess-yes",
+      message: "Đặt Deluxe",
+      history: [],
+    });
+    aiBookingDraftService.createDraft = async ({ payload }) => ({ id: "draft-yes", ...payload });
+
+    const confirmed = await generateAnswer("cho mình đặt nhé", [], { id: 5 }, "sess-yes");
+    assert.equal(confirmed.bookingDraft.id, "draft-yes");
+  });
+
+  it("keeps proposals active but disables text confirmation after any non-confirming chat", async () => {
+    const messages = [
+      "Có ăn sáng không?",
+      "4 người",
+      "lấy phòng Suite nhé",
+      "ok nhưng 4 người",
+      "chính sách đổi ngày thế nào?",
+    ];
+    for (const [index, msg] of messages.entries()) {
+      const proposal = proposalStore.createProposal({
+        userId: 5,
+        sessionId: `sess-stale-${index}`,
+        data: { room_type_id: 2, room_name: "Deluxe", room_ids: [30], total_price: 1500000 },
+      });
+      assert.ok(proposal.id);
+      assert.equal(proposal.textConfirmable, true);
+      const savedApiKey = process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      try {
+        await assert.rejects(
+          generateAnswer(msg, [], { id: 5 }, `sess-stale-${index}`),
+          /GEMINI_API_KEY/
+        );
+      } finally {
+        if (savedApiKey !== undefined) process.env.GEMINI_API_KEY = savedApiKey;
+      }
+      const activeProposal = proposalStore.getActiveProposalForSession({
+        userId: 5,
+        sessionId: `sess-stale-${index}`,
+      });
+      assert.equal(activeProposal.id, proposal.id);
+      assert.equal(activeProposal.textConfirmable, false);
+      if (index === 0) {
+        const savedConfirmApiKey = process.env.GEMINI_API_KEY;
+        delete process.env.GEMINI_API_KEY;
+        try {
+          await assert.rejects(
+            generateAnswer("ok", [], { id: 5 }, `sess-stale-${index}`),
+            /GEMINI_API_KEY/
+          );
+        } finally {
+          if (savedConfirmApiKey !== undefined) {
+            process.env.GEMINI_API_KEY = savedConfirmApiKey;
+          }
+        }
+        assert.equal(proposalStore.getActiveProposalForSession({
+          userId: 5,
+          sessionId: `sess-stale-${index}`,
+        }).id, proposal.id);
+      }
+    }
+  });
+
+  it("keeps button confirmation enabled and invalidates only when replaced by a new proposal", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 32, room_type_id: 2, room_name: "Deluxe", price_per_night: 1500000,
+    }];
+    aiBookingDraftService.createDraft = async () => ({ id: "draft-button" });
+    const proposal = proposalStore.createProposal({
+      userId: 5,
+      sessionId: "sess-button",
+      data: {
+        room_type_id: 2, room_name: "Deluxe", room_ids: [32], guest_counts: { 32: 2 },
+        check_in_date: checkIn, check_out_date: checkOut, total_price: 3000000,
+      },
+    });
+    proposalStore.disableProposalTextConfirmation({ id: proposal.id });
+
+    const confirmed = await confirmBookingProposal({ proposalId: proposal.id, user: { id: 5 } });
+    assert.equal(confirmed.confirmed, true);
+
+    const oldProposal = proposalStore.createProposal({
+      userId: 5,
+      sessionId: "sess-replaced",
+      data: { room_type_id: 2, room_name: "Deluxe", room_ids: [32] },
+    });
+    proposalStore.disableProposalTextConfirmation({ id: oldProposal.id });
+    const replacement = proposalStore.createProposal({
+      userId: 5,
+      sessionId: "sess-replaced",
+      data: { room_type_id: 2, room_name: "Suite", room_ids: [33] },
+    });
+    assert.equal(proposalStore.getActiveProposalForSession({
+      userId: 5,
+      sessionId: "sess-replaced",
+    }).id, replacement.id);
+    assert.deepEqual(proposalStore.claimProposal({ id: oldProposal.id, userId: 5 }), {
+      alreadyUsed: true,
+      status: "INVALIDATED",
+    });
+  });
+
+  it("cleans expired proposals and never exposes ownership/session fields", () => {
+    const expiredProposal = proposalStore.createProposal({
+      userId: 5,
+      sessionId: "sess-expired",
+      data: { room_type_id: 2, room_name: "Deluxe", room_ids: [30] },
+    });
+    assert.equal("user_id" in expiredProposal, false);
+    assert.equal("session_id" in expiredProposal, false);
+    expiredProposal.expires_at.setTime(Date.now() - 1);
+
+    proposalStore.createProposal({
+      userId: 6,
+      sessionId: "sess-new",
+      data: { room_type_id: 2, room_name: "Deluxe", room_ids: [31] },
+    });
+
+    assert.equal(proposalStore.getActiveProposalForSession({
+      userId: 5,
+      sessionId: "sess-expired",
+    }), null);
+    assert.deepEqual(proposalStore.claimProposal({ id: expiredProposal.id, userId: 5 }), {
+      notFound: true,
+    });
+  });
+
+  it("clearly reports draft creation failure after the proposal has been claimed", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{ id: 40, room_type_id: 2, room_name: "Deluxe", price_per_night: 1500000 }];
+    aiBookingDraftService.createDraft = async () => { throw new Error("database unavailable"); };
+    const proposal = proposalStore.createProposal({
+      userId: 5,
+      sessionId: "sess-fail",
+      data: {
+        room_type_id: 2, room_name: "Deluxe", room_ids: [40], guest_counts: { 40: 2 },
+        room_count: 1, guest_count: 2, check_in_date: checkIn, check_out_date: checkOut,
+        total_price: 3000000,
+      },
+    });
+
+    const result = await generateAnswer("ok", [], { id: 5 }, "sess-fail");
+    assert.match(result.answer, /chưa thể tạo bản giữ phòng/);
+    assert.equal(result.bookingDraft, null);
+    assert.equal(proposalStore.getActiveProposalForSession({ userId: 5, sessionId: "sess-fail" }), null);
+  });
+
+  it("reports a room conflict separately from a system error when creating a draft", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const room = { id: 41, room_type_id: 2, room_name: "Deluxe", price_per_night: 1500000 };
+    roomRepository.getAvailableRooms = async () => [room];
+    const createProposal = (sessionId) => proposalStore.createProposal({
+      userId: 5,
+      sessionId,
+      data: {
+        room_type_id: 2, room_name: "Deluxe", room_ids: [41], guest_counts: { 41: 2 },
+        room_count: 1, guest_count: 2, check_in_date: checkIn, check_out_date: checkOut,
+        total_price: 3000000,
+      },
+    });
+
+    createProposal("sess-conflict");
+    aiBookingDraftService.createDraft = async () => {
+      throw Object.assign(new Error("Room was booked"), { statusCode: 409 });
+    };
+    const conflict = await generateAnswer("ok", [], { id: 5 }, "sess-conflict");
+    assert.match(conflict.answer, /phòng.*không còn trống/i);
+    assert.doesNotMatch(conflict.answer, /lỗi hệ thống/i);
+
+    createProposal("sess-system-error");
+    aiBookingDraftService.createDraft = async () => {
+      throw Object.assign(new Error("Database unavailable"), { statusCode: 500 });
+    };
+    const systemError = await generateAnswer("ok", [], { id: 5 }, "sess-system-error");
+    assert.match(systemError.answer, /lỗi hệ thống/i);
+    assert.doesNotMatch(systemError.answer, /phòng.*không còn trống/i);
+  });
+
+  it("invalidates the active proposal when a guest declines it", async () => {
+    const proposal = proposalStore.createProposal({
+      userId: 5, sessionId: "sess-no", data: { room_type_id: 2, room_name: "Deluxe", room_ids: [30] },
+    });
+    const result = await generateAnswer("không ok", [], { id: 5 }, "sess-no");
+    assert.equal(proposalStore.getActiveProposalForSession({ userId: 5, sessionId: "sess-no" }), null);
+    assert.equal(result.bookingProposal, null);
+  });
+
+  it("allows each proposal to be confirmed only once and rejects wrong owner", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    roomRepository.getAvailableRooms = async () => [{
+      id: 40,
+      room_type_id: 2,
+      room_name: "Deluxe",
+      price_per_night: 1500000,
+      max_guests: 2,
+    }];
+    const proposal = proposalStore.createProposal({
+      userId: 5,
+      sessionId: "sess-once",
+      data: {
+        room_type_id: 2,
+        room_name: "Deluxe",
+        room_ids: [40],
+        guest_counts: { 40: 2 },
+        room_count: 1,
+        guest_count: 2,
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        nights: 2,
+        price_per_night: 1500000,
+        total_price: 3000000,
+      },
+    });
+    let createCount = 0;
+    aiBookingDraftService.createDraft = async () => {
+      createCount += 1;
+      return { id: `draft-${createCount}` };
+    };
+
+    const wrongOwner = await confirmBookingProposal({ proposalId: proposal.id, user: { id: 999 } });
+    assert.deepEqual(wrongOwner, { notFound: true });
+
+    const [first, second] = await Promise.all([
+      confirmBookingProposal({ proposalId: proposal.id, user: { id: 5 } }),
+      confirmBookingProposal({ proposalId: proposal.id, user: { id: 5 } }),
+    ]);
+    assert.equal(createCount, 1);
+    assert.equal([first, second].filter((r) => r.confirmed).length, 1);
+    assert.equal([first, second].filter((r) => r.unavailable).length, 1);
+  });
+
+  it("creates a new proposal instead of a draft when room price changed before confirmation", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const proposal = proposalStore.createProposal({
+      userId: 5,
+      sessionId: "sess-price",
+      data: {
+        room_type_id: 2,
+        room_name: "Deluxe",
+        room_ids: [50],
+        guest_counts: { 50: 2 },
+        room_count: 1,
+        guest_count: 2,
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        nights: 2,
+        price_per_night: 1500000,
+        total_price: 3000000,
+      },
+    });
+    roomRepository.getAvailableRooms = async () => [{
+      id: 50,
+      room_type_id: 2,
+      room_name: "Deluxe",
+      price_per_night: 1800000,
+      max_guests: 2,
+    }];
+    let draftCreated = false;
+    aiBookingDraftService.createDraft = async () => {
+      draftCreated = true;
+    };
+
+    const result = await confirmBookingProposal({ proposalId: proposal.id, user: { id: 5 } });
+    assert.equal(result.priceChanged, true);
+    assert.equal(draftCreated, false);
+    assert.notEqual(result.bookingProposal.id, proposal.id);
+    assert.equal(result.bookingProposal.total_price, 3600000);
   });
 });
 

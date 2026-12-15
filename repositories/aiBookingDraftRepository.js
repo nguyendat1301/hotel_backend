@@ -85,6 +85,22 @@ const resetPending = async ({ id, totalPrice }) => {
     );
 };
 
+const lockUserForDraft = async (connection, userId) => {
+    await connection.query(
+        `SELECT id FROM users WHERE id = ? FOR UPDATE`,
+        [userId]
+    );
+};
+
+const cancelPendingDraftsByUser = async (connection, userId) => {
+    const [result] = await connection.query(
+        `UPDATE ai_booking_drafts SET status = 'CANCELLED'
+         WHERE user_id = ? AND status = 'PENDING'`,
+        [userId]
+    );
+    return result.affectedRows;
+};
+
 const cancelDraft = async ({ id, userId }) => {
     const [result] = await db.query(
         `UPDATE ai_booking_drafts SET status = 'CANCELLED'
@@ -103,5 +119,7 @@ module.exports = {
     updateDraftTotal,
     expireDraft,
     resetPending,
+    lockUserForDraft,
+    cancelPendingDraftsByUser,
     cancelDraft,
 };

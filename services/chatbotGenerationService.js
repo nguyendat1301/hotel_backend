@@ -26,9 +26,10 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const generateWithTools = async ({ ai, contents, user, message, history, sessionId, executeTool = executeChatTool }) => {
     let response;
     let bookingDraft = null;
+    let bookingProposal = null;
     let bookingDraftNotice = null;
     let toolRounds = 0;
-    let draftCreated = false;
+    let proposalCreated = false;
 
     while (true) {
         for (let attempt = 0; ; attempt++) {
@@ -75,11 +76,15 @@ const generateWithTools = async ({ ai, contents, user, message, history, session
                 message,
                 history,
                 sessionId,
-                allowDraftCreation: !draftCreated,
+                allowDraftCreation: !proposalCreated,
             });
+            if (result.proposed && result.bookingProposal) {
+                bookingProposal = result.bookingProposal;
+                proposalCreated = true;
+            }
             if (result.created && result.bookingDraft) {
                 bookingDraft = result.bookingDraft;
-                draftCreated = true;
+                proposalCreated = true;
             }
             if (result.requires_login) {
                 bookingDraftNotice = 'Đăng nhập để giữ phòng và tạo thẻ xác nhận đặt phòng ngay trong khung chat.';
@@ -95,7 +100,7 @@ const generateWithTools = async ({ ai, contents, user, message, history, session
         contents.push({ role: 'user', parts: functionResponses });
     }
 
-    return { response, bookingDraft, bookingDraftNotice };
+    return { response, bookingDraft, bookingProposal, bookingDraftNotice };
 };
 
 async function checkGeminiConnection() {

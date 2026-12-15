@@ -7,10 +7,10 @@
  * Cách chạy:
  *   node --test tests/chatbot.test.js
  *
- * Lưu ý: Các test gọi Gemini API thực tế sẽ bị skip tự động nếu
- *         GEMINI_API_KEY chưa được cấu hình trong .env
+ * Lưu ý: Test gọi Gemini API chỉ chạy khi đặt RUN_LIVE_GEMINI=1 trước khi chạy.
  */
 
+const runLiveGemini = process.env.RUN_LIVE_GEMINI === '1';
 require('dotenv').config();
 const { describe, it, before } = require('node:test');
 const assert = require('node:assert/strict');
@@ -331,19 +331,21 @@ describe('Knowledge Base Data', () => {
 });
 
 // ============================================================
-// 6. GEMINI API INTEGRATION TEST (chỉ chạy khi có API key)
+// 6. GEMINI API INTEGRATION TEST (chỉ chạy khi RUN_LIVE_GEMINI=1)
 // ============================================================
 
 describe('Gemini API Integration', () => {
-    const hasApiKey = Boolean(process.env.GEMINI_API_KEY);
+    const skipLiveGemini = !runLiveGemini
+        ? 'Đặt RUN_LIVE_GEMINI=1 để chạy kiểm thử Gemini trực tiếp'
+        : false;
 
-    it('kết nối Gemini API thành công', { skip: !hasApiKey ? 'GEMINI_API_KEY chưa cấu hình' : false }, async () => {
+    it('kết nối Gemini API thành công', { skip: skipLiveGemini }, async () => {
         const { checkGeminiConnection } = require('../services/chatbotService');
         const result = await checkGeminiConnection();
         assert.equal(result, true);
     });
 
-    it('trả lời câu hỏi FAQ cơ bản', { skip: !hasApiKey ? 'GEMINI_API_KEY chưa cấu hình' : false }, async () => {
+    it('trả lời câu hỏi FAQ cơ bản', { skip: skipLiveGemini }, async () => {
         const { generateAnswer } = require('../services/chatbotService');
         const { answer } = await generateAnswer('Giờ nhận phòng là mấy giờ?', []);
         assert.ok(typeof answer === 'string', 'Answer phải là string');
@@ -353,14 +355,14 @@ describe('Gemini API Integration', () => {
         assert.ok(hasTimeInfo, `Trả lời không chứa thông tin giờ nhận phòng: "${answer}"`);
     });
 
-    it('trả lời câu hỏi về dịch vụ spa', { skip: !hasApiKey ? 'GEMINI_API_KEY chưa cấu hình' : false }, async () => {
+    it('trả lời câu hỏi về dịch vụ spa', { skip: skipLiveGemini }, async () => {
         const { generateAnswer } = require('../services/chatbotService');
         const { answer, intent } = await generateAnswer('Khách sạn có spa không?', []);
         assert.ok(typeof answer === 'string' && answer.length > 0);
         assert.equal(intent, 'service');
     });
 
-    it('trả lời câu hỏi ngoài phạm vi khách sạn một cách phù hợp', { skip: !hasApiKey ? 'GEMINI_API_KEY chưa cấu hình' : false }, async () => {
+    it('trả lời câu hỏi ngoài phạm vi khách sạn một cách phù hợp', { skip: skipLiveGemini }, async () => {
         const { generateAnswer } = require('../services/chatbotService');
         const { answer } = await generateAnswer('Cho tôi biết công thức nấu phở bò', []);
         assert.ok(typeof answer === 'string' && answer.length > 0);

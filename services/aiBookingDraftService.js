@@ -7,6 +7,8 @@ const bookingService = require('./bookingService');
 const { calculateNights, getTodayDateOnly, isValidDateOnly } = require('../utils/dateOnly');
 const { HOTEL_KNOWLEDGE_CHUNKS } = require('../data/hotel_knowledge');
 
+const MAX_ROOMS_PER_DRAFT = 5;
+
 const cancellationPolicy = HOTEL_KNOWLEDGE_CHUNKS
     .find((chunk) => chunk.chunk_id === 'policy-cancellation')?.content || '';
 
@@ -35,6 +37,9 @@ const createDraft = async ({ user, payload }) => {
     if (roomIds.length === 0) {
         throw Object.assign(new Error('Vui lòng chọn ít nhất một phòng'), { statusCode: 400 });
     }
+    if (roomIds.length > MAX_ROOMS_PER_DRAFT) {
+        throw Object.assign(new Error(`Tối đa ${MAX_ROOMS_PER_DRAFT} phòng mỗi draft`), { statusCode: 400 });
+    }
     if (roomIds.some((id) => !Number.isInteger(id) || id < 1) || new Set(roomIds).size !== roomIds.length) {
         throw Object.assign(new Error('Danh sách phòng không hợp lệ'), { statusCode: 400 });
     }
@@ -47,6 +52,8 @@ const createDraft = async ({ user, payload }) => {
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
+        await aiBookingDraftRepository.lockUserForDraft(connection, user.id);
+        await aiBookingDraftRepository.cancelPendingDraftsByUser(connection, user.id);
         const rooms = await roomRepository.getRoomsWithDetailsByIds(connection, roomIds);
         if (rooms.length !== roomIds.length) {
             throw Object.assign(new Error('Một hoặc nhiều phòng không tồn tại'), { statusCode: 409 });
@@ -97,7 +104,6 @@ const createDraft = async ({ user, payload }) => {
 
         return {
             id,
-            user_id: user.id,
             check_in_date: checkIn,
             check_out_date: checkOut,
             room_ids: roomIds,
@@ -132,7 +138,8 @@ const getDraft = async ({ id, user }) => {
         await aiBookingDraftRepository.expireDraft({ id, userId: user.id });
         draft.status = 'EXPIRED';
     }
-    return { draft };
+    const { user_id, ...clientDraft } = draft;
+    return { draft: clientDraft };
 };
 
 const validateDraftPaymentAmount = (paymentAmount, totalPrice) => {
@@ -266,6 +273,7 @@ const cancelDraft = async ({ id, user }) => ({
 });
 
 module.exports = {
+    MAX_ROOMS_PER_DRAFT,
     createDraft,
     getDraft,
     confirmDraft,

@@ -34,7 +34,7 @@ const CHAT_TOOLS = [{
         },
         {
             name: 'create_booking_draft',
-            description: 'Tạo draft giữ tạm một hoặc nhiều phòng sau khi khách xác nhận muốn đặt. Backend phân bổ tổng số khách vào các phòng còn trống, ưu tiên cùng loại phòng, kiểm tra giá và tồn kho; không tạo đơn/thu tiền.',
+            description: 'Tạo đề xuất đặt phòng (chưa giữ phòng). Chỉ giữ phòng thành draft sau khi khách xác nhận đúng đề xuất này ở lượt tiếp theo hoặc bấm nút Xác nhận.',
             parameters: {
                 type: Type.OBJECT,
                 properties: {
@@ -118,7 +118,7 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
                 };
             }
         } else if (name === 'create_booking_draft') {
-            result = await createBookingDraftTool({ args, user, message, history, allowDraftCreation });
+            result = await createBookingDraftTool({ args, user, message, sessionId, allowDraftCreation });
         } else {
             result = { error: 'Tool không được hỗ trợ.' };
         }

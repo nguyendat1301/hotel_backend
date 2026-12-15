@@ -10,6 +10,21 @@ afterEach(() => {
 });
 
 describe("AI booking draft repository", () => {
+  it("locks the user row in the users table declared by the schema", async () => {
+    let query;
+    const connection = {
+      query: async (sql, params) => {
+        query = { sql, params };
+        return [[], []];
+      },
+    };
+
+    await repository.lockUserForDraft(connection, 7);
+
+    assert.match(query.sql, /SELECT id FROM users WHERE id = \? FOR UPDATE/);
+    assert.deepEqual(query.params, [7]);
+  });
+
   it("reads stay dates as date-only strings", async () => {
     let query;
     db.query = async (sql, params) => {

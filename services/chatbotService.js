@@ -19,6 +19,16 @@ const {
 } = require('./chatbotPromptService');
 const { getAI, generateWithTools, checkGeminiConnection } = require('./chatbotGenerationService');
 const { CHAT_TOOLS, executeChatTool } = require('./chatbotToolService');
+const {
+    getActiveProposalForSession,
+    disableProposalTextConfirmation,
+    invalidateSessionProposals,
+} = require('./chatbotProposalStore');
+const {
+    isBookingNegation,
+    isExplicitConfirmation,
+    confirmBookingProposal,
+} = require('./chatbotBookingService');
 
 async function generateAnswer(message, history = [], user = null, sessionId = null) {
     if (isPromptInjection(message)) {
@@ -27,8 +37,79 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
             sources: [],
             intent: 'general',
             bookingDraft: null,
+            bookingProposal: null,
             bookingDraftNotice: null,
         };
+    }
+
+    // Confirm or invalidate active proposal directly from server state (never trust model args or client history).
+    const cleanSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (user?.id && cleanSessionId) {
+        const activeProposal = getActiveProposalForSession({ userId: user.id, sessionId: cleanSessionId });
+        if (activeProposal) {
+            if (isExplicitConfirmation(message) && activeProposal.textConfirmable) {
+                let confirmed;
+                try {
+                    confirmed = await confirmBookingProposal({ proposalId: activeProposal.id, user });
+                } catch (error) {
+                    console.error('[Chatbot] Proposal confirmation failed:', error.message);
+                    const roomUnavailable = Number(error?.statusCode ?? error?.status) === 409;
+                    return {
+                        answer: roomUnavailable
+                            ? 'Rất tiếc, phòng trong đề xuất vừa không còn trống. Vui lòng chọn phòng hoặc ngày khác để tạo đề xuất mới.'
+                            : 'Mình chưa thể tạo bản giữ phòng do có lỗi hệ thống. Đề xuất vừa rồi đã hết hiệu lực; vui lòng yêu cầu tạo đề xuất mới hoặc liên hệ lễ tân để được hỗ trợ.',
+                        sources: [{
+                            title: roomUnavailable ? 'Kiểm tra tình trạng phòng' : 'Hỗ trợ đặt phòng',
+                            category: 'room',
+                        }],
+                        intent: 'availability',
+                        bookingDraft: null,
+                        bookingProposal: null,
+                        bookingDraftNotice: null,
+                    };
+                }
+                if (confirmed.confirmed) {
+                    return {
+                        answer: `Đã giữ tạm ${activeProposal.room_count} phòng ${activeProposal.room_name} từ ${formatDateOnly(activeProposal.check_in_date)} đến ${formatDateOnly(activeProposal.check_out_date)}. Vui lòng hoàn tất xác nhận trên thẻ đặt phòng.`,
+                        sources: [{ title: 'Giữ phòng tạm thời', category: 'room' }],
+                        intent: 'availability',
+                        bookingDraft: confirmed.bookingDraft,
+                        bookingProposal: null,
+                        bookingDraftNotice: null,
+                    };
+                }
+                if (confirmed.priceChanged) {
+                    return {
+                        answer: 'Giá phòng đã thay đổi so với đề xuất trước. Vui lòng xem lại đề xuất mới và xác nhận lại nếu đồng ý.',
+                        sources: [{ title: 'Cập nhật giá phòng', category: 'room' }],
+                        intent: 'availability',
+                        bookingDraft: null,
+                        bookingProposal: confirmed.bookingProposal,
+                        bookingDraftNotice: null,
+                    };
+                }
+                return {
+                    answer: 'Rất tiếc, phòng trong đề xuất hiện không còn trống hoặc đề xuất đã hết hạn. Vui lòng chọn lại phòng hoặc ngày khác.',
+                    sources: [{ title: 'Kiểm tra tình trạng phòng', category: 'room' }],
+                    intent: 'availability',
+                    bookingDraft: null,
+                    bookingProposal: null,
+                    bookingDraftNotice: null,
+                };
+            }
+            if (isBookingNegation(message)) {
+                invalidateSessionProposals({ userId: user.id, sessionId: cleanSessionId });
+                return {
+                    answer: 'Mình đã hủy đề xuất đặt phòng trước đó. Khi cần, bạn có thể yêu cầu tạo đề xuất mới.',
+                    sources: [],
+                    intent: 'availability',
+                    bookingDraft: null,
+                    bookingProposal: null,
+                    bookingDraftNotice: null,
+                };
+            }
+            disableProposalTextConfirmation({ id: activeProposal.id });
+        }
     }
 
     const ai = getAI();
@@ -142,6 +223,7 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
         sources,
         intent,
         bookingDraft: toolResult.bookingDraft,
+        bookingProposal: toolResult.bookingProposal || null,
         bookingDraftNotice: toolResult.bookingDraftNotice,
     };
 }

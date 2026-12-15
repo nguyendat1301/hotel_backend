@@ -1,4 +1,5 @@
 const service = require('../services/aiBookingDraftService');
+const { confirmBookingProposal } = require('../services/chatbotBookingService');
 
 const sendServiceError = (res, error) => res.status(error.statusCode || 500).json({
     message: error.statusCode ? error.message : 'Không thể xử lý yêu cầu AI',
@@ -50,4 +51,22 @@ const cancel = async (req, res) => {
     }
 };
 
-module.exports = { create, getOne, confirm, cancel };
+const confirmProposal = async (req, res) => {
+    try {
+        const result = await confirmBookingProposal({ proposalId: req.params.id, user: req.user });
+        if (result.notFound) return res.status(404).json({ message: 'Không tìm thấy đề xuất đặt phòng' });
+        if (result.unavailable) return res.status(409).json({ message: 'Đề xuất không thể xác nhận', status: result.status });
+        if (result.priceChanged) {
+            return res.status(409).json({
+                priceChanged: true,
+                bookingProposal: result.bookingProposal,
+                message: 'Giá phòng đã thay đổi. Vui lòng xem lại đề xuất mới và xác nhận lại.',
+            });
+        }
+        return res.status(201).json({ draft: result.bookingDraft });
+    } catch (error) {
+        return sendServiceError(res, error);
+    }
+};
+
+module.exports = { create, getOne, confirm, cancel, confirmProposal };

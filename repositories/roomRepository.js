@@ -45,7 +45,7 @@ const updateRoom = async ({ id, room_number, room_type_id, status }) => {
   );
 };
 
-const getAvailableRooms = async ({ checkIn, checkOut, roomTypeId }) => {
+const getAvailableRooms = async ({ checkIn, checkOut, roomTypeId, excludeUserId }) => {
   let query = `
     SELECT 
       r.*,
@@ -79,11 +79,13 @@ const getAvailableRooms = async ({ checkIn, checkOut, roomTypeId }) => {
           AND d.expires_at > NOW()
           AND d.check_in_date < ?
           AND d.check_out_date > ?
+          ${excludeUserId ? "AND NOT (d.user_id = ? AND d.status = 'PENDING')" : ""}
           AND JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
       )
   `;
 
   const params = [checkOut, checkIn, checkOut, checkIn, checkOut, checkIn];
+  if (excludeUserId) params.push(excludeUserId);
 
   if (roomTypeId) {
     query += ` AND r.room_type_id = ? `;
