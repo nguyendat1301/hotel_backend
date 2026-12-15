@@ -160,7 +160,7 @@ const getRoomTypeKnowledge = async () => {
  * @param {string} checkOut - Ngày trả phòng (YYYY-MM-DD)
  * @returns {Promise<Array<{ id, room_name, price_per_night, max_guests, description, total_rooms, available_rooms }>>}
  */
-const getRoomAvailabilityByDate = async (checkIn, checkOut) => {
+const getRoomAvailabilityByDate = async (checkIn, checkOut, { excludeUserId } = {}) => {
     const [rows] = await db.query(
         `
         SELECT
@@ -171,7 +171,8 @@ const getRoomAvailabilityByDate = async (checkIn, checkOut) => {
             rt.description,
             COUNT(r.id) AS total_rooms,
             COUNT(CASE
-                WHEN LOWER(COALESCE(r.status, 'available')) != 'maintenance'
+                WHEN r.id IS NOT NULL
+                 AND LOWER(COALESCE(r.status, 'available')) != 'maintenance'
                  AND NOT EXISTS (
                      SELECT 1 FROM booking_details bd
                      JOIN bookings b ON bd.booking_id = b.id
@@ -193,6 +194,7 @@ const getRoomAvailabilityByDate = async (checkIn, checkOut) => {
                        AND d.expires_at > NOW()
                        AND d.check_in_date < ?
                        AND d.check_out_date > ?
+                       ${excludeUserId ? "AND NOT (d.user_id = ? AND d.status = 'PENDING')" : ""}
                        AND JSON_CONTAINS(d.room_ids, CAST(r.id AS JSON))
                  )
                 THEN 1
@@ -202,7 +204,10 @@ const getRoomAvailabilityByDate = async (checkIn, checkOut) => {
         GROUP BY rt.id, rt.room_name, rt.price_per_night, rt.max_guests, rt.description
         ORDER BY rt.price_per_night ASC, rt.room_name ASC
         `,
-        [checkOut, checkIn, checkOut, checkIn, checkOut, checkIn]
+        [
+            checkOut, checkIn, checkOut, checkIn, checkOut, checkIn,
+            ...(excludeUserId ? [excludeUserId] : []),
+        ]
     );
     return rows;
 };

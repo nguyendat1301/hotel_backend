@@ -56,7 +56,8 @@ const getBookingTrend = async (days) => {
         FROM payments
         GROUP BY booking_id
       ) p ON p.booking_id = b.id
-      WHERE b.created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+      WHERE LOWER(b.status) != 'cancelled'
+        AND b.created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
       GROUP BY DATE(b.created_at)
       ORDER BY DATE(b.created_at) ASC
       `,

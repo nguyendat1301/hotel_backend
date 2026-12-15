@@ -40,7 +40,15 @@ const chat = async (req, res) => {
         }
 
         // --- Gọi RAG service ---
-        const { answer, sources, intent, bookingDraft, bookingProposal, bookingDraftNotice } = await generateAnswer(
+        const {
+            answer,
+            sources,
+            intent,
+            bookingDraft,
+            bookingProposal,
+            bookingDraftNotice,
+            proposalCancelled = false,
+        } = await generateAnswer(
             message.trim(),
             history,
             req.user,
@@ -55,6 +63,7 @@ const chat = async (req, res) => {
             bookingDraft,
             bookingProposal: bookingProposal || null,
             bookingDraftNotice,
+            proposalCancelled,
         });
 
     } catch (error) {

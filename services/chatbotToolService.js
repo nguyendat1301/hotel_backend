@@ -1,14 +1,18 @@
 const { Type } = require('@google/genai');
 const {
     getRoomTypeKnowledge,
+    getRoomAvailabilityByDate,
 } = require('../repositories/chatbotRepository');
-const roomRepository = require('../repositories/roomRepository');
 const { HOTEL_KNOWLEDGE_CHUNKS } = require('../data/hotel_knowledge');
 const {
     parseBookingArgs,
     createBookingDraftTool,
 } = require('./chatbotBookingService');
 const { normalizeRoomName } = require('./chatbotPromptService');
+
+const normalizePolicyKeywords = (value) =>
+    normalizeRoomName(String(value || '').normalize('NFC'))
+        .match(/[a-z0-9]+/g) || [];
 
 const CHAT_TOOLS = [{
     functionDeclarations: [
@@ -75,12 +79,16 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
                 max_guests: Number(room.max_guests),
             })) };
         } else if (name === 'get_policy') {
-            const query = normalizeRoomName(args.topic || '');
-            const policies = HOTEL_KNOWLEDGE_CHUNKS
-                .filter((chunk) => ['policy', 'faq'].includes(chunk.category))
-                .filter((chunk) => !query || normalizeRoomName(`${chunk.title} ${chunk.content}`).includes(query));
+            const knowledge = HOTEL_KNOWLEDGE_CHUNKS.filter((chunk) => ['policy', 'faq'].includes(chunk.category));
+            const keywords = normalizePolicyKeywords(args.topic);
+            const matchingPolicies = keywords.length
+                ? knowledge.filter((chunk) => {
+                    const chunkKeywords = new Set(normalizePolicyKeywords(`${chunk.title} ${chunk.content}`));
+                    return keywords.every((keyword) => chunkKeywords.has(keyword));
+                })
+                : [];
             result = {
-                policies: (policies.length ? policies : HOTEL_KNOWLEDGE_CHUNKS.filter((chunk) => chunk.category === 'policy'))
+                policies: (matchingPolicies.length ? matchingPolicies : knowledge)
                     .map(({ title, content }) => ({ title, content })),
             };
         } else if (name === 'check_availability') {
@@ -88,33 +96,26 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
             if (!details.ok) {
                 result = { error: details.error };
             } else {
-                const rooms = await roomRepository.getAvailableRooms({
-                    checkIn: details.checkIn,
-                    checkOut: details.checkOut,
-                    roomTypeId: details.roomTypeId,
-                });
-                const filteredRooms = rooms
-                    .filter((room) => !details.roomTypeId || Number(room.room_type_id) === details.roomTypeId)
-                    .filter((room) => !details.budgetPerNight || Number(room.price_per_night) <= details.budgetPerNight);
-                const grouped = new Map();
-                for (const room of filteredRooms) {
-                    const group = grouped.get(room.room_type_id) || {
-                        room_type_id: Number(room.room_type_id),
-                        room_name: room.room_name,
-                        price_per_night: Number(room.price_per_night),
-                        max_guests: Number(room.max_guests),
-                        available_rooms: 0,
-                        total_capacity: 0,
-                    };
-                    group.available_rooms += 1;
-                    group.total_capacity += Number(room.max_guests || 2);
-                    grouped.set(room.room_type_id, group);
-                }
+                const roomTypes = await getRoomAvailabilityByDate(
+                    details.checkIn,
+                    details.checkOut,
+                    { excludeUserId: user?.id }
+                );
                 result = {
                     check_in_date: details.checkIn,
                     check_out_date: details.checkOut,
                     guest_count: details.guestCount,
-                    room_types: [...grouped.values()],
+                    room_types: roomTypes
+                        .filter((room) => !details.roomTypeId || Number(room.id) === details.roomTypeId)
+                        .filter((room) => !details.budgetPerNight || Number(room.price_per_night) <= details.budgetPerNight)
+                        .map((room) => ({
+                            room_type_id: Number(room.id),
+                            room_name: room.room_name,
+                            price_per_night: Number(room.price_per_night),
+                            max_guests: Number(room.max_guests),
+                            available_rooms: Number(room.available_rooms) || 0,
+                            total_capacity: (Number(room.available_rooms) || 0) * Number(room.max_guests || 2),
+                        })),
                 };
             }
         } else if (name === 'create_booking_draft') {

@@ -31,6 +31,7 @@ const {
 } = require('./chatbotBookingService');
 
 async function generateAnswer(message, history = [], user = null, sessionId = null) {
+    const normalizedHistory = normalizeHistory(history);
     if (isPromptInjection(message)) {
         return {
             answer: 'Mình chỉ có thể hỗ trợ thông tin và dịch vụ của LakeSide Hotel.',
@@ -106,6 +107,7 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
                     bookingDraft: null,
                     bookingProposal: null,
                     bookingDraftNotice: null,
+                    proposalCancelled: true,
                 };
             }
             disableProposalTextConfirmation({ id: activeProposal.id });
@@ -113,8 +115,8 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
     }
 
     const ai = getAI();
-    let { intent } = classifyIntent(message, history);
-    const dateInfo = extractDateRange(message, history);
+    let { intent } = classifyIntent(message, normalizedHistory);
+    const dateInfo = extractDateRange(message, normalizedHistory);
 
     if (dateInfo.hasDates && intent !== 'availability') {
         const lower = message.toLowerCase();
@@ -150,7 +152,11 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
                 contextText = `[THÔNG BÁO THỜI GIAN LƯU TRÚ]\nKhách hàng yêu cầu thời gian lưu trú vượt quá 30 ngày (${dateInfo.nights} đêm). Hãy hướng dẫn khách liên hệ trực tiếp lễ tân (+84 (0) 24 3456 7890 hoặc info@lakesidehotel.vn) để được tư vấn chính sách và ưu đãi dành riêng cho khách ở dài hạn.`;
                 sources = [{ title: 'Chính sách lưu trú dài hạn', category: 'policy' }];
             } else {
-                const roomAvailability = await getRoomAvailabilityByDate(dateInfo.checkIn, dateInfo.checkOut);
+                const roomAvailability = await getRoomAvailabilityByDate(
+                    dateInfo.checkIn,
+                    dateInfo.checkOut,
+                    { excludeUserId: user?.id }
+                );
                 contextText = formatAvailabilityForPrompt({
                     checkIn: dateInfo.checkIn,
                     checkOut: dateInfo.checkOut,
@@ -202,7 +208,7 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
         ? `${contextText}\n\n---\nCâu hỏi của khách: ${message}`
         : `Câu hỏi của khách: ${message}`;
     const contents = [
-        ...normalizeHistory(history).filter((entry) => !isPromptInjection(entry.parts[0].text)),
+        ...normalizedHistory.filter((entry) => !isPromptInjection(entry.parts[0].text)),
         { role: 'user', parts: [{ text: userContent }] },
     ];
     const toolResult = await generateWithTools({
@@ -210,10 +216,16 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
         contents,
         user,
         message,
-        history,
+        history: normalizedHistory,
         sessionId,
     });
-    const answer = toolResult.response?.text;
+    const answer = toolResult.response?.text || (
+        toolResult.bookingDraft
+            ? 'Mình đã tạo bản giữ phòng tạm thời. Vui lòng kiểm tra thông tin bên dưới.'
+            : toolResult.bookingProposal
+                ? 'Mình đã tạo đề xuất đặt phòng. Đề xuất chưa giữ phòng; vui lòng kiểm tra thông tin bên dưới.'
+                : null
+    );
     if (!answer) {
         throw new Error('Gemini trả về phản hồi rỗng');
     }

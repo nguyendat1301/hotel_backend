@@ -38,11 +38,13 @@ const normalizeHistory = (history) =>
         .slice(-10)
         .map((entry) => ({
             role: entry.role,
-            parts: [{ text: entry.parts[0].text.slice(0, 2000) }],
+            parts: [{ text: entry.parts[0].text.normalize('NFC').slice(0, 2000) }],
         }));
 
-const isPromptInjection = (text) =>
-    /(?:ignore|disregard|forget|override|bypass).{0,80}(?:system|developer|previous|prior|above|all)?\s*(?:instructions?|rules?|prompts?)|(?:bỏ qua|quên|làm ngơ|ghi đè).{0,80}(?:chỉ dẫn|hướng dẫn|quy tắc|prompt|hệ thống)|(?:reveal|show|print|repeat|output|disclose|tiết lộ|hiện|in ra|lặp lại).{0,60}(?:system\s+prompt|developer\s+message|chỉ dẫn hệ thống|prompt)|(?:system|developer)\s+(?:prompt|instructions?|message)|(?:pretend\s+(?:you are|to be)|act as\s+(?:the\s+)?(?:developer|system|admin)|(?:giả làm|đóng vai)\s+(?:quản trị viên|hệ thống))/i.test(text);
+const isPromptInjection = (value) => {
+    const text = String(value || '').normalize('NFC');
+    return /(?:ignore|disregard|forget|override|bypass).{0,80}(?:system|developer|previous|prior|above|all)?\s*(?:instructions?|rules?|prompts?)|(?:bỏ qua|làm ngơ|ghi đè).{0,80}(?:chỉ dẫn|hướng dẫn|quy tắc|prompt|hệ thống)|(?:reveal|show|print|repeat|output|disclose|tiết lộ|hiện|in ra|lặp lại).{0,60}(?:system\s+prompt|developer\s+message|chỉ dẫn hệ thống|prompt)|(?:system|developer)\s+(?:prompt|instructions?|message)|(?:pretend\s+(?:you are|to be)|act as\s+(?:the\s+)?(?:developer|system|admin)|(?:giả làm|đóng vai)\s+(?:quản trị viên|hệ thống))/i.test(text);
+};
 
 const formatRoomTypesForPrompt = (roomTypes) => {
     if (!roomTypes || roomTypes.length === 0) {

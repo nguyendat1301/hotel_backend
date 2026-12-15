@@ -30,6 +30,16 @@ const generateWithTools = async ({ ai, contents, user, message, history, session
     let bookingDraftNotice = null;
     let toolRounds = 0;
     let proposalCreated = false;
+    const bookingFallbackResult = () => ({
+        response: {
+            text: bookingDraft
+                ? 'Mình đã tạo bản giữ phòng tạm thời. Vui lòng kiểm tra thông tin bên dưới.'
+                : 'Mình đã tạo đề xuất đặt phòng. Đề xuất chưa giữ phòng; vui lòng kiểm tra thông tin bên dưới.',
+        },
+        bookingDraft,
+        bookingProposal,
+        bookingDraftNotice,
+    });
 
     while (true) {
         for (let attempt = 0; ; attempt++) {
@@ -51,14 +61,25 @@ const generateWithTools = async ({ ai, contents, user, message, history, session
                 break;
             } catch (error) {
                 clearTimeout(timeoutId);
-                if (attempt >= getMaxRetries() - 1 || !isRetryableError(error)) throw error;
-                await delay(INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt));
+                if (attempt < getMaxRetries() - 1 && isRetryableError(error)) {
+                    await delay(INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt));
+                    continue;
+                }
+                if (bookingDraft || bookingProposal) {
+                    console.error('[Chatbot] Gemini failed after creating booking data:', error.message);
+                    return bookingFallbackResult();
+                }
+                throw error;
             }
         }
 
         const functionCalls = response?.functionCalls || [];
         if (functionCalls.length === 0) break;
         if (toolRounds >= MAX_TOOL_ROUNDS) {
+            if (bookingDraft || bookingProposal) {
+                console.error('[Chatbot] Gemini exceeded the maximum tool-call rounds after creating booking data.');
+                return bookingFallbackResult();
+            }
             throw new Error('Gemini exceeded the maximum tool-call rounds');
         }
         toolRounds += 1;
