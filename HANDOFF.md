@@ -78,7 +78,7 @@
 ## 6. Rủi ro và điều chưa kiểm chứng
 
 - Test backend dùng mock cho DB. Chưa chạy test tích hợp trên MySQL thật.
-- Theo thông tin được cung cấp, `scripts/test-payment-migration-copy.js` đã chạy đạt trên DB `hotel_test`: áp dụng, xác nhận duplicate bị từ chối, rollback, áp dụng lại. Chưa xác nhận bước chuyển các dòng `PARTIAL_PAID` sang `PAID`; migration chưa chạy trên DB chính.
+- Theo thông tin được cung cấp, `scripts/test-payment-migration-copy.js` đã chạy đạt trên DB `hotel_test`: áp dụng, xác nhận duplicate bị từ chối, rollback, áp dụng lại. Source script có assertion cho bước chuyển `PARTIAL_PAID` sang `PAID`, nhưng kết quả được báo lại chưa xác nhận assertion đó; migration chưa chạy trên DB chính.
 - Trạng thái migration 004 trên các DB khác **chưa kiểm chứng**. Script yêu cầu DB test kết thúc `_copy` hoặc `_test`, khác `DB_NAME`, migration 004 chưa áp dụng, có dòng `PARTIAL_PAID` cũ và ít nhất một booking.
 - Job mục 7 có test mock, chưa kiểm chứng scheduler/SQL trên DB thật hoặc triển khai nhiều instance.
 - Không deploy mục 2–7 riêng lẻ. Migration và thay đổi ứng dụng cần được đưa cùng đợt để trạng thái dữ liệu, endpoint và UI không lệch nhau.
@@ -119,7 +119,7 @@ $env:PAYMENT_MIGRATION_TEST_DB_NAME = 'hotel_demo_copy'
 node scripts/test-payment-migration-copy.js
 ```
 
-Script gọi `scripts/migrate.js` trên DB copy, kiểm tra chuyển `PARTIAL_PAID`, chèn `PENDING` không provider, xác nhận unique `(provider, transaction_ref)`, rollback rồi áp dụng lại. Script không tạo hoặc clone DB giúp người chạy; phải chuẩn bị copy đúng trước. Không chạy nếu chưa chắc biến DB đang trỏ đúng bản sao.
+Script gọi `scripts/migrate.js` trên DB copy; source có assertion chuyển `PARTIAL_PAID`, chèn `PENDING` không provider, kiểm tra unique `(provider, transaction_ref)`, rollback rồi áp dụng lại. Theo kết quả được cung cấp, riêng assertion `PARTIAL_PAID -> PAID` chưa được xác nhận. Script không tạo hoặc clone DB giúp người chạy; phải chuẩn bị copy đúng trước. Không chạy nếu chưa chắc biến DB đang trỏ đúng bản sao.
 
 ### Biến môi trường
 
@@ -142,9 +142,9 @@ Hai repo riêng, cùng ở nhánh `payment` tại lần kiểm tra:
 
 | Repo | HEAD gần nhất | File chưa commit (`git status --short`) |
 |---|---|---|
-| `hotel-back` | Commit chứa handoff này (`Update project handoff status`); trước khi sửa file HEAD là `dbcb541` — `21` | Không có sau commit |
+| `hotel-back` | Commit chứa phiên bản handoff hiện tại; HEAD trước khi sửa file là `dbcb541` — `21` | Không có sau commit |
 | `hotel-admin` | `cabedef` — `21` | Không có |
 
 Các file frontend booking đã sửa trong phần thanh toán: `src/components/BookingPages/BookingTable.jsx`, `src/pages/Admin/Bookings.jsx`, `src/pages/MyBookings.jsx`, `src/services/bookingService.jsx`. `src/components/ChatbotWidget.jsx` có sửa trong các commit chatbot trước đó; ở giai đoạn thanh toán nó được kiểm tra về tỷ lệ cọc nhưng không sửa. `src/pages/BookingPage.jsx` cũng được kiểm tra về `payment_amount`, không sửa trong các bước thanh toán này.
 
-Lưu ý về trạng thái đã có: `git show` cho thấy HEAD `dbcb541` của `hotel-back` chứa `a.patch` và `thaydoi.patch`; HEAD `cabedef` của `hotel-admin` chứa `a.patch`. Các patch này đã nằm trong commit HEAD tại lúc kiểm tra, không phải file chưa commit của lần sửa handoff. Không thêm `.env` hoặc `*.patch` vào commit mới.
+Lưu ý về trạng thái đã có: commit `dbcb541` (parent của các commit handoff) của `hotel-back` chứa `a.patch` và `thaydoi.patch`; HEAD `cabedef` của `hotel-admin` chứa `a.patch`. Các patch này vẫn tracked trong lịch sử hiện tại, không phải file chưa commit của lần sửa handoff. Không thêm `.env` hoặc `*.patch` vào commit mới.
