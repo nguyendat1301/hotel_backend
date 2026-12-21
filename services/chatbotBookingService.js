@@ -5,6 +5,7 @@ const {
 } = require('../utils/dateOnly');
 const roomRepository = require('../repositories/roomRepository');
 const aiBookingDraftService = require('./aiBookingDraftService');
+const { getPaymentAmounts } = require('../utils/paymentAmounts');
 const {
     createProposal,
     claimProposal,
@@ -153,6 +154,7 @@ const buildProposalData = ({ checkIn, checkOut, guestCount, option }) => {
         (sum, room) => sum + Number(room.price_per_night) * nights,
         0
     ).toFixed(2));
+    const paymentAmounts = getPaymentAmounts(totalPrice);
     const firstRoom = option.selectedRooms[0];
     return {
         room_type_id: Number(firstRoom.room_type_id),
@@ -166,6 +168,8 @@ const buildProposalData = ({ checkIn, checkOut, guestCount, option }) => {
         nights,
         price_per_night: Number(firstRoom.price_per_night),
         total_price: totalPrice,
+        deposit_amount: paymentAmounts.depositAmount,
+        total_amount: paymentAmounts.totalAmount,
     };
 };
 
@@ -251,6 +255,7 @@ const confirmBookingProposal = async ({ proposalId, user }) => {
         0
     ).toFixed(2));
     if (currentTotal !== Number(Number(proposal.total_price).toFixed(2))) {
+        const paymentAmounts = getPaymentAmounts(currentTotal);
         const refreshedProposal = createProposal({
             userId: user.id,
             sessionId: proposal.session_id,
@@ -259,6 +264,8 @@ const confirmBookingProposal = async ({ proposalId, user }) => {
                 nights,
                 price_per_night: Number(currentRooms[0].price_per_night),
                 total_price: currentTotal,
+                deposit_amount: paymentAmounts.depositAmount,
+                total_amount: paymentAmounts.totalAmount,
             },
         });
         return { priceChanged: true, bookingProposal: refreshedProposal };

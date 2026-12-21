@@ -278,6 +278,8 @@ describe("chatbot booking tools", () => {
     assert.equal(result.created, false);
     assert.equal(result.proposed, true);
     assert.deepEqual(result.bookingProposal.room_ids, [6]);
+    assert.equal(result.bookingProposal.deposit_amount, 1500000);
+    assert.equal(result.bookingProposal.total_amount, 3000000);
     assert.equal("user_id" in result.bookingProposal, false);
     assert.equal("session_id" in result.bookingProposal, false);
     assert.equal(draftCreated, false);
@@ -942,14 +944,26 @@ describe("chatbot booking tools", () => {
     assert.equal(draftCreated, false);
     assert.notEqual(result.bookingProposal.id, proposal.id);
     assert.equal(result.bookingProposal.total_price, 3600000);
+    assert.equal(result.bookingProposal.deposit_amount, 1800000);
+    assert.equal(result.bookingProposal.total_amount, 3600000);
   });
 });
 
 describe("chatbot draft payment validation", () => {
-  it("allows partial and full payments only within the draft total", () => {
+  it("allows the configured deposit or total within one VND tolerance", () => {
+    const originalDepositPercent = process.env.DEPOSIT_PERCENT;
+    process.env.DEPOSIT_PERCENT = "50";
+    assert.equal(validateDraftPaymentAmount(499999, 1000000), true);
     assert.equal(validateDraftPaymentAmount(500000, 1000000), true);
-    assert.equal(validateDraftPaymentAmount(1000000, 1000000), true);
+    assert.equal(validateDraftPaymentAmount(500001, 1000000), true);
+    assert.equal(validateDraftPaymentAmount(999999, 1000000), true);
     assert.equal(validateDraftPaymentAmount(0, 1000000), false);
-    assert.equal(validateDraftPaymentAmount(1500000, 1000000), false);
+    assert.equal(validateDraftPaymentAmount(500002, 1000000), false);
+    assert.equal(validateDraftPaymentAmount(1000002, 1000000), false);
+    process.env.DEPOSIT_PERCENT = "30";
+    assert.equal(validateDraftPaymentAmount(300000, 1000000), true);
+    assert.equal(validateDraftPaymentAmount(500000, 1000000), false);
+    if (originalDepositPercent === undefined) delete process.env.DEPOSIT_PERCENT;
+    else process.env.DEPOSIT_PERCENT = originalDepositPercent;
   });
 });

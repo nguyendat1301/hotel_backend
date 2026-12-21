@@ -1,4 +1,5 @@
 const db = require("../db");
+const paymentRepository = require("./paymentRepository");
 
 const hasBookingConflict = async (connection, { roomIds, checkInDate, checkOutDate, excludeDraftId }) => {
   const ids = Array.isArray(roomIds) ? roomIds : [roomIds];
@@ -56,6 +57,47 @@ const createBooking = async (
   return result.insertId;
 };
 
+const lockUserForUnpaidBookingLimit = async (connection, userId) => {
+  await connection.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [userId]);
+};
+
+const countUnpaidActiveBookingsForUser = async (connection, userId) => {
+  const [[row]] = await connection.query(
+    `SELECT COUNT(DISTINCT b.id) AS booking_count
+     FROM bookings b
+     JOIN customers c ON c.id = b.customer_id
+     WHERE c.user_id = ? AND LOWER(b.status) = 'booked'
+       AND NOT EXISTS (
+         SELECT 1 FROM payments p WHERE p.booking_id = b.id AND p.status = 'PAID'
+       )`,
+    [userId]
+  );
+  return Number(row?.booking_count) || 0;
+};
+
+const getUnpaidBookingsForCancellation = async (connection, holdHours) => {
+  const [rows] = await connection.query(
+    `SELECT b.id
+     FROM bookings b
+     WHERE LOWER(b.status) = 'booked'
+       AND b.created_at <= DATE_SUB(NOW(), INTERVAL ? HOUR)
+       AND NOT EXISTS (
+         SELECT 1 FROM payments p WHERE p.booking_id = b.id AND p.status = 'PAID'
+       )
+     FOR UPDATE`,
+    [holdHours]
+  );
+  return rows;
+};
+
+const cancelBooking = async (connection, bookingId) => {
+  const [result] = await connection.query(
+    "UPDATE bookings SET status = 'cancelled' WHERE id = ? AND LOWER(status) = 'booked'",
+    [bookingId]
+  );
+  return result.affectedRows === 1;
+};
+
 const createBookingDetails = async (connection, bookingId, roomDetails) => {
   if (!roomDetails || roomDetails.length === 0) return;
   const values = roomDetails.map((rd) => [
@@ -98,7 +140,7 @@ const getBookingDetailsByBookingIds = async (bookingIds) => {
   return rows;
 };
 
-const getBookings = async ({ whereSql, params, limit, offset }) => {
+const getBookings = async ({ whereSql, params, limit, offset, includeSensitivePayments = false }) => {
   const [rows] = await db.query(
     `
       SELECT
@@ -117,7 +159,7 @@ const getBookings = async ({ whereSql, params, limit, offset }) => {
       LEFT JOIN room_types rt ON r.room_type_id = rt.id
       LEFT JOIN (
         SELECT booking_id, SUM(amount) AS paid_amount
-        FROM payments
+        FROM payments WHERE status = 'PAID'
         GROUP BY booking_id
       ) p ON p.booking_id = b.id
       ${whereSql}
@@ -131,14 +173,19 @@ const getBookings = async ({ whereSql, params, limit, offset }) => {
   if (rows.length === 0) return [];
 
   const bookingIds = rows.map((r) => r.id);
-  const allDetails = await getBookingDetailsByBookingIds(bookingIds);
+  const [allDetails, allPayments] = await Promise.all([
+    getBookingDetailsByBookingIds(bookingIds),
+    paymentRepository.getPaymentsByBookingIds(bookingIds, { includeSensitive: includeSensitivePayments }),
+  ]);
 
   return rows.map((row) => {
     const details = allDetails.filter((d) => d.booking_id === row.id);
+    const payments = allPayments.filter((payment) => payment.booking_id === row.id);
     return {
       ...row,
       room_number: row.room_numbers || row.room_number || "Chưa gán",
       rooms: details,
+      payments,
     };
   });
 };
@@ -179,7 +226,7 @@ const updateBookingStatus = async (connection, { id, status }) => {
 const getBookingTotalById = async (connection, id) => {
   const [[booking]] = await connection.query(
     `
-      SELECT b.id, b.total_price, c.user_id AS owner_user_id
+      SELECT b.id, b.total_price, b.status, c.user_id AS owner_user_id
       FROM bookings b
       JOIN customers c ON c.id = b.customer_id
       WHERE b.id = ?
@@ -270,6 +317,10 @@ const deleteBooking = async (id) => {
 module.exports = {
   hasBookingConflict,
   createBooking,
+  lockUserForUnpaidBookingLimit,
+  countUnpaidActiveBookingsForUser,
+  getUnpaidBookingsForCancellation,
+  cancelBooking,
   createBookingDetails,
   getBookingDetailsByBookingIds,
   getBookings,

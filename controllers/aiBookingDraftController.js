@@ -33,6 +33,8 @@ const confirm = async (req, res) => {
             return res.status(409).json({
                 priceChanged: true,
                 total_price: result.totalPrice,
+                deposit_amount: result.depositAmount,
+                total_amount: result.totalAmount,
                 message: 'Giá phòng đã thay đổi. Vui lòng kiểm tra tổng tiền mới và xác nhận lại.',
             });
         }

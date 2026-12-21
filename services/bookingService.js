@@ -7,15 +7,15 @@ const dashboardRepository = require("../repositories/dashboardRepository");
 const emailService = require("./emailService");
 const { calculateNights, getTodayDateOnly, isValidDateOnly } = require("../utils/dateOnly");
 const { getPagination, getPaginationMetadata } = require("../utils/pagination");
+const { getPaymentAmounts, resolvePaymentAmount } = require("../utils/paymentAmounts");
 
-const normalizePayment = ({ totalPrice, paymentAmount }) => {
-  const totalPriceNum = Number(totalPrice) || 0;
-  const paymentAmountNum = Number(paymentAmount) || 0;
-  const paidAmount = Math.max(0, Math.min(paymentAmountNum, totalPriceNum));
-  const remainingAmount = Math.max(0, totalPriceNum - paidAmount);
-  const paymentStatus = remainingAmount > 0 ? "PARTIAL_PAID" : "PAID";
+let unpaidCancellationRunning = false;
 
-  return { totalPriceNum, paidAmount, remainingAmount, paymentStatus };
+const derivePaymentStatus = (totalPrice, paidAmount) => {
+  const total = Number(totalPrice) || 0;
+  const paid = Number(paidAmount) || 0;
+  if (paid <= 0) return "UNPAID";
+  return paid >= total ? "PAID" : "PARTIAL_PAID";
 };
 
 const ensureCustomer = async (connection, bookingPayload, user) => {
@@ -145,6 +145,7 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
       });
     }
     calculatedTotalPrice = Number(calculatedTotalPrice.toFixed(2));
+    const paymentAmounts = getPaymentAmounts(calculatedTotalPrice);
 
     // 5. Check overlapping conflicts (now that rooms are locked, this check is race-condition safe)
     const conflict = await bookingRepository.hasBookingConflict(connection, {
@@ -170,14 +171,34 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
       });
     }
 
+    if (user?.id) {
+      const maxUnpaidBookings = Math.max(1, Number.parseInt(process.env.MAX_UNPAID_BOOKINGS_PER_USER, 10) || 3);
+      await bookingRepository.lockUserForUnpaidBookingLimit(connection, user.id);
+      const unpaidBookings = await bookingRepository.countUnpaidActiveBookingsForUser(connection, user.id);
+      if (unpaidBookings >= maxUnpaidBookings) {
+        throw Object.assign(
+          new Error(`Bạn đã có ${maxUnpaidBookings} đơn chưa thanh toán đang hoạt động. Hãy thanh toán hoặc chờ đơn hết hạn trước khi đặt thêm.`),
+          { statusCode: 409 }
+        );
+      }
+    }
+
+    const acceptedPaymentAmount = resolvePaymentAmount(payload.payment_amount, paymentAmounts);
+    if (acceptedPaymentAmount === null) {
+      throw Object.assign(
+        new Error("Số tiền thanh toán phải bằng đúng tiền cọc hoặc tổng tiền booking"),
+        { statusCode: 400 }
+      );
+    }
+    const paymentMethod = payload.payment_method === undefined
+      ? "transfer"
+      : String(payload.payment_method).trim().toLowerCase();
+    if (!["transfer", "vnpay"].includes(paymentMethod)) {
+      throw Object.assign(new Error("Phương thức thanh toán không hợp lệ"), { statusCode: 400 });
+    }
+
     // 6. Ensure customer record
     const customerId = await ensureCustomer(connection, payload, user);
-
-    // 7. Calculate payment
-    const payment = normalizePayment({
-      totalPrice: calculatedTotalPrice,
-      paymentAmount: payload.payment_amount,
-    });
 
     // 8. Insert into bookings (Header)
     const primaryRoomId = roomDetailsToInsert[0]?.roomId || null;
@@ -196,10 +217,12 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
     // 10. Record payment at order level
     await paymentRepository.createPayment(connection, {
       bookingId,
-      amount: payment.paidAmount,
-      paymentMethod: payload.payment_method || "transfer",
-      status: payment.paymentStatus,
+      amount: acceptedPaymentAmount,
+      paymentMethod,
+      status: "PENDING",
     });
+    const paidAmount = await paymentRepository.getPaidAmountByBookingId(connection, bookingId);
+    const remainingAmount = Math.max(0, calculatedTotalPrice - paidAmount);
 
     await connection.commit();
 
@@ -213,7 +236,7 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
           checkInDate,
           checkOutDate,
           totalPrice: calculatedTotalPrice,
-          paymentStatus: payment.paymentStatus,
+          paymentStatus: derivePaymentStatus(calculatedTotalPrice, paidAmount),
           rooms: roomDetailsToInsert,
           totalRooms: roomDetailsToInsert.length,
         });
@@ -224,10 +247,12 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
 
     return {
       bookingId,
-      payment_status: payment.paymentStatus,
-      remaining_amount: payment.remainingAmount,
+      payment_status: derivePaymentStatus(calculatedTotalPrice, paidAmount),
+      remaining_amount: remainingAmount,
       total_price: calculatedTotalPrice,
       total_rooms: roomDetailsToInsert.length,
+      deposit_amount: paymentAmounts.depositAmount,
+      total_amount: paymentAmounts.totalAmount,
     };
   } catch (error) {
     await connection.rollback();
@@ -245,6 +270,7 @@ const getBookings = async ({
   check_in,
   check_out,
   userId,
+  includeSensitivePayments = false,
 } = {}) => {
   const requestedPagination = getPagination({ page, limit });
   const where = [];
@@ -304,6 +330,7 @@ const getBookings = async ({
     params,
     limit: pagination.limit,
     offset: pagination.offset,
+    includeSensitivePayments: includeSensitivePayments === true,
   });
 
   const normalizedRows = rows.map((row) => {
@@ -314,7 +341,7 @@ const getBookings = async ({
       ...row,
       paid_amount: paidAmount,
       remaining_amount: remainingAmount,
-      payment_status: remainingAmount > 0 ? "PARTIAL_PAID" : "PAID",
+      payment_status: derivePaymentStatus(totalPrice, paidAmount),
     };
   });
 
@@ -414,6 +441,14 @@ const updateBookingStatus = async ({ id, status, user }) => {
 };
 
 const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
+  if (String(user?.role || "").toLowerCase().trim() !== "admin") {
+    return { forbidden: true };
+  }
+  const paymentMethod = String(payment_method || "").toLowerCase().trim();
+  if (!["cash", "transfer", "vnpay"].includes(paymentMethod)) {
+    return { invalidPaymentMethod: true };
+  }
+
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
@@ -424,9 +459,9 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
       return { notFound: true };
     }
 
-    if (!canAccessBooking(user, booking.owner_user_id)) {
+    if (String(booking.status || "").toLowerCase() === "cancelled") {
       await connection.rollback();
-      return { forbidden: true };
+      return { cancelled: true };
     }
 
     const paidAmount = await paymentRepository.getPaidAmountByBookingId(connection, id);
@@ -438,11 +473,13 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
       return { alreadyPaid: true };
     }
 
+    await paymentRepository.failPendingPaymentsByBookingId(connection, id);
     await paymentRepository.createPayment(connection, {
       bookingId: id,
       amount: remainingAmount,
-      paymentMethod: payment_method,
+      paymentMethod,
       status: "PAID",
+      confirmedBy: user.id,
     });
 
     // Fetch details before commit so that any query errors trigger a clean rollback
@@ -466,6 +503,85 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
       paid_amount: paidAmount + remainingAmount,
       remaining_amount: 0,
     };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+};
+
+const confirmPayment = async ({ id, paymentId, user }) => {
+  if (String(user?.role || "").toLowerCase().trim() !== "admin") return { forbidden: true };
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const booking = await bookingRepository.getBookingTotalById(connection, id);
+    if (!booking) {
+      await connection.rollback();
+      return { notFound: true };
+    }
+    if (String(booking.status || "").toLowerCase() === "cancelled") {
+      await connection.rollback();
+      return { cancelled: true };
+    }
+
+    const payment = await paymentRepository.getPaymentForUpdate(connection, { bookingId: id, paymentId });
+    if (!payment) {
+      await connection.rollback();
+      return { paymentNotFound: true };
+    }
+    if (payment.status === "PAID") {
+      await connection.rollback();
+      return { alreadyConfirmed: true };
+    }
+    if (payment.status !== "PENDING") {
+      await connection.rollback();
+      return { notPending: true, status: payment.status };
+    }
+
+    const paidAmount = await paymentRepository.getPaidAmountByBookingId(connection, id);
+    if (paidAmount + Number(payment.amount) > Number(booking.total_price)) {
+      await connection.rollback();
+      return { exceedsTotal: true };
+    }
+    await paymentRepository.confirmPendingPayment(connection, { paymentId, confirmedBy: user.id });
+    await connection.commit();
+    return { confirmed: true };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+};
+
+const rejectPayment = async ({ id, paymentId, user }) => {
+  if (String(user?.role || "").toLowerCase().trim() !== "admin") return { forbidden: true };
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const booking = await bookingRepository.getBookingTotalById(connection, id);
+    if (!booking) {
+      await connection.rollback();
+      return { notFound: true };
+    }
+    const payment = await paymentRepository.getPaymentForUpdate(connection, { bookingId: id, paymentId });
+    if (!payment) {
+      await connection.rollback();
+      return { paymentNotFound: true };
+    }
+    if (payment.status === "FAILED") {
+      await connection.rollback();
+      return { alreadyRejected: true };
+    }
+    if (payment.status !== "PENDING") {
+      await connection.rollback();
+      return { notPending: true, status: payment.status };
+    }
+    await paymentRepository.failPendingPayment(connection, paymentId);
+    await connection.commit();
+    return { rejected: true };
   } catch (error) {
     await connection.rollback();
     throw error;
@@ -508,12 +624,41 @@ const deleteBooking = async (id) => {
   await bookingRepository.deleteBooking(id);
 };
 
+const cancelExpiredUnpaidBookings = async () => {
+  if (unpaidCancellationRunning) return { skipped: true, cancelledCount: 0 };
+  unpaidCancellationRunning = true;
+  let connection;
+  try {
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+    const holdHours = Math.max(1, Number.parseInt(process.env.UNPAID_HOLD_HOURS, 10) || 24);
+    const bookings = await bookingRepository.getUnpaidBookingsForCancellation(connection, holdHours);
+    let cancelledCount = 0;
+    for (const booking of bookings) {
+      if (await bookingRepository.cancelBooking(connection, booking.id)) cancelledCount += 1;
+    }
+    await connection.commit();
+    console.log(`[unpaid-booking-job] cancelled ${cancelledCount} booking(s)`);
+    return { cancelledCount };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection?.release();
+    unpaidCancellationRunning = false;
+  }
+};
+
 module.exports = {
   getAvailableRooms,
   createBooking,
+  derivePaymentStatus,
   getBookings,
   updateBookingStatus,
   payFullRemaining,
+  confirmPayment,
+  rejectPayment,
   getDashboardReport,
   deleteBooking,
+  cancelExpiredUnpaidBookings,
 };

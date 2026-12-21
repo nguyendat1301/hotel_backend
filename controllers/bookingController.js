@@ -39,10 +39,12 @@ exports.createBooking = async (req, res) => {
       remaining_amount: result.remaining_amount,
       total_price: result.total_price,
       total_rooms: result.total_rooms,
+      deposit_amount: result.deposit_amount,
+      total_amount: result.total_amount,
     });
 
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(err.statusCode || 400).json({ message: err.message });
   }
 };
 
@@ -67,6 +69,7 @@ exports.getBookings = async (req, res) => {
       search,
       check_in,
       check_out,
+      includeSensitivePayments: String(req.user?.role || "").toLowerCase().trim() === "admin",
     });
     res.json(result);
 
@@ -95,6 +98,7 @@ exports.getMyBookings = async (req, res) => {
       limit,
       status,
       userId: req.user.id,
+      includeSensitivePayments: false,
     });
     res.json(result);
 
@@ -148,6 +152,12 @@ exports.payFullRemaining = async (req, res) => {
     if (result.forbidden) {
       return res.status(403).json({ message: "Bạn không có quyền thanh toán booking này" });
     }
+    if (result.cancelled) {
+      return res.status(409).json({ message: "Không thể thanh toán booking đã hủy" });
+    }
+    if (result.invalidPaymentMethod) {
+      return res.status(400).json({ message: "Phương thức thanh toán không hợp lệ" });
+    }
 
     if (result.alreadyPaid) {
       return res.json({ message: "Booking đã thanh toán đủ" });
@@ -160,6 +170,42 @@ exports.payFullRemaining = async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ message: err.message });
+  }
+};
+
+exports.confirmPayment = async (req, res) => {
+  try {
+    const result = await bookingService.confirmPayment({
+      id: req.params.id,
+      paymentId: req.params.paymentId,
+      user: req.user,
+    });
+    if (result.forbidden) return res.status(403).json({ message: "Chỉ quản trị viên được xác nhận thanh toán" });
+    if (result.notFound) return res.status(404).json({ message: "Không tìm thấy booking" });
+    if (result.paymentNotFound) return res.status(404).json({ message: "Không tìm thấy khoản thanh toán" });
+    if (result.cancelled) return res.status(409).json({ message: "Không thể xác nhận thanh toán cho booking đã hủy" });
+    if (result.exceedsTotal) return res.status(409).json({ message: "Số tiền xác nhận sẽ vượt tổng tiền booking" });
+    if (result.notPending) return res.status(409).json({ message: `Khoản thanh toán không còn PENDING (${result.status})` });
+    return res.json({ message: result.alreadyConfirmed ? "Khoản thanh toán đã được xác nhận" : "Đã xác nhận thanh toán" });
+  } catch (error) {
+    return res.status(500).json({ message: "Không thể xác nhận thanh toán" });
+  }
+};
+
+exports.rejectPayment = async (req, res) => {
+  try {
+    const result = await bookingService.rejectPayment({
+      id: req.params.id,
+      paymentId: req.params.paymentId,
+      user: req.user,
+    });
+    if (result.forbidden) return res.status(403).json({ message: "Chỉ quản trị viên được từ chối thanh toán" });
+    if (result.notFound) return res.status(404).json({ message: "Không tìm thấy booking" });
+    if (result.paymentNotFound) return res.status(404).json({ message: "Không tìm thấy khoản thanh toán" });
+    if (result.notPending) return res.status(409).json({ message: `Khoản thanh toán không còn PENDING (${result.status})` });
+    return res.json({ message: result.alreadyRejected ? "Khoản thanh toán đã bị từ chối" : "Đã từ chối thanh toán" });
+  } catch (error) {
+    return res.status(500).json({ message: "Không thể từ chối thanh toán" });
   }
 };
 

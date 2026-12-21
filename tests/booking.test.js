@@ -3,20 +3,278 @@ const assert = require("node:assert/strict");
 const db = require("../db");
 const bookingRepository = require("../repositories/bookingRepository");
 const roomRepository = require("../repositories/roomRepository");
+const customerRepository = require("../repositories/customerRepository");
+const paymentRepository = require("../repositories/paymentRepository");
 const bookingService = require("../services/bookingService");
+const bookingController = require("../controllers/bookingController");
+const bookingRoutes = require("../routes/bookingRoutes");
+const { addDays } = require("../utils/dateExtractor");
+const { getTodayDateOnly } = require("../utils/dateOnly");
 
 const originalGetConnection = db.getConnection;
+const originalGetBookings = bookingRepository.getBookings;
+const originalCountBookings = bookingRepository.countBookings;
 const originalGetBookingForStatusUpdate = bookingRepository.getBookingForStatusUpdate;
 const originalUpdateBookingStatus = bookingRepository.updateBookingStatus;
+const originalCreateBooking = bookingRepository.createBooking;
+const originalCreateBookingDetails = bookingRepository.createBookingDetails;
+const originalHasBookingConflict = bookingRepository.hasBookingConflict;
 const originalUpdateRoomStatusByBookingId = roomRepository.updateRoomStatusByBookingId;
+const originalGetRoomsWithDetailsByIds = roomRepository.getRoomsWithDetailsByIds;
 const originalGetBookingDetailsForEmail = bookingRepository.getBookingDetailsForEmail;
+const originalGetBookingTotalById = bookingRepository.getBookingTotalById;
+const originalFindCustomerIdByUserId = customerRepository.findCustomerIdByUserId;
+const originalCreatePayment = paymentRepository.createPayment;
+const originalGetPaidAmountByBookingId = paymentRepository.getPaidAmountByBookingId;
+const originalDepositPercent = process.env.DEPOSIT_PERCENT;
+const originalUnpaidHoldHours = process.env.UNPAID_HOLD_HOURS;
+const originalMaxUnpaidBookings = process.env.MAX_UNPAID_BOOKINGS_PER_USER;
+const originalLockUserForUnpaidBookingLimit = bookingRepository.lockUserForUnpaidBookingLimit;
+const originalCountUnpaidActiveBookingsForUser = bookingRepository.countUnpaidActiveBookingsForUser;
+const originalGetUnpaidBookingsForCancellation = bookingRepository.getUnpaidBookingsForCancellation;
+const originalCancelBooking = bookingRepository.cancelBooking;
+const originalConsoleLog = console.log;
 
 afterEach(() => {
   db.getConnection = originalGetConnection;
+  bookingRepository.getBookings = originalGetBookings;
+  bookingRepository.countBookings = originalCountBookings;
   bookingRepository.getBookingForStatusUpdate = originalGetBookingForStatusUpdate;
   bookingRepository.updateBookingStatus = originalUpdateBookingStatus;
+  bookingRepository.createBooking = originalCreateBooking;
+  bookingRepository.createBookingDetails = originalCreateBookingDetails;
+  bookingRepository.hasBookingConflict = originalHasBookingConflict;
   roomRepository.updateRoomStatusByBookingId = originalUpdateRoomStatusByBookingId;
+  roomRepository.getRoomsWithDetailsByIds = originalGetRoomsWithDetailsByIds;
   bookingRepository.getBookingDetailsForEmail = originalGetBookingDetailsForEmail;
+  bookingRepository.getBookingTotalById = originalGetBookingTotalById;
+  customerRepository.findCustomerIdByUserId = originalFindCustomerIdByUserId;
+  paymentRepository.createPayment = originalCreatePayment;
+  paymentRepository.getPaidAmountByBookingId = originalGetPaidAmountByBookingId;
+  bookingRepository.lockUserForUnpaidBookingLimit = originalLockUserForUnpaidBookingLimit;
+  bookingRepository.countUnpaidActiveBookingsForUser = originalCountUnpaidActiveBookingsForUser;
+  bookingRepository.getUnpaidBookingsForCancellation = originalGetUnpaidBookingsForCancellation;
+  bookingRepository.cancelBooking = originalCancelBooking;
+  console.log = originalConsoleLog;
+  if (originalDepositPercent === undefined) delete process.env.DEPOSIT_PERCENT;
+  else process.env.DEPOSIT_PERCENT = originalDepositPercent;
+  if (originalUnpaidHoldHours === undefined) delete process.env.UNPAID_HOLD_HOURS;
+  else process.env.UNPAID_HOLD_HOURS = originalUnpaidHoldHours;
+  if (originalMaxUnpaidBookings === undefined) delete process.env.MAX_UNPAID_BOOKINGS_PER_USER;
+  else process.env.MAX_UNPAID_BOOKINGS_PER_USER = originalMaxUnpaidBookings;
+});
+
+describe("booking payment status", () => {
+  it("derives UNPAID, PARTIAL_PAID, and PAID from the amount collected", () => {
+    assert.equal(bookingService.derivePaymentStatus(100, 0), "UNPAID");
+    assert.equal(bookingService.derivePaymentStatus(100, 50), "PARTIAL_PAID");
+    assert.equal(bookingService.derivePaymentStatus(100, 100), "PAID");
+  });
+
+  it("returns payment status from PAID totals in booking lists", async () => {
+    let repositoryArgs;
+    bookingRepository.countBookings = async () => 3;
+    bookingRepository.getBookings = async (args) => {
+      repositoryArgs = args;
+      return [
+        { id: 1, total_price: 100, paid_amount: 0 },
+        { id: 2, total_price: 100, paid_amount: 50 },
+        { id: 3, total_price: 100, paid_amount: 100 },
+      ];
+    };
+
+    const result = await bookingService.getBookings({ userId: 42, includeSensitivePayments: false });
+
+    assert.deepEqual(result.data.map((booking) => booking.payment_status), [
+      "UNPAID", "PARTIAL_PAID", "PAID",
+    ]);
+    assert.match(repositoryArgs.whereSql, /c\.user_id = \?/);
+    assert.equal(repositoryArgs.includeSensitivePayments, false);
+
+    await bookingService.getBookings({ includeSensitivePayments: true });
+    assert.equal(repositoryArgs.includeSensitivePayments, true);
+  });
+
+  it("passes sensitive payment access only for an admin request", async () => {
+    const originalGetBookingsService = bookingService.getBookings;
+    const flags = [];
+    bookingService.getBookings = async (args) => { flags.push(args.includeSensitivePayments); return {}; };
+    const res = { json: () => {}, status: () => res };
+    try {
+      await bookingController.getBookings({ query: {}, user: { role: "customer" } }, res);
+      await bookingController.getBookings({ query: {}, user: { role: "admin" } }, res);
+      await bookingController.getMyBookings({ query: {}, user: { id: 9, role: "admin" } }, res);
+      assert.deepEqual(flags, [false, true, false]);
+    } finally {
+      bookingService.getBookings = originalGetBookingsService;
+    }
+  });
+
+  it("records customer selections as PENDING and returns UNPAID until admin confirmation", async () => {
+    process.env.DEPOSIT_PERCENT = "50";
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+    roomRepository.getRoomsWithDetailsByIds = async () => [{
+      id: 1, room_number: "A1", room_name: "Deluxe", price_per_night: 50, max_guests: 2,
+    }];
+    bookingRepository.hasBookingConflict = async () => null;
+    bookingRepository.lockUserForUnpaidBookingLimit = async () => {};
+    bookingRepository.countUnpaidActiveBookingsForUser = async () => 0;
+    customerRepository.findCustomerIdByUserId = async () => 8;
+    bookingRepository.createBooking = async () => 20;
+    bookingRepository.createBookingDetails = async () => {};
+    const recordedPayments = [];
+    paymentRepository.createPayment = async (_connection, payment) => recordedPayments.push(payment);
+    paymentRepository.getPaidAmountByBookingId = async () => 0;
+    const checkInDate = addDays(getTodayDateOnly(), 1);
+    const checkOutDate = addDays(checkInDate, 2);
+
+    const results = [];
+    for (const paymentAmount of [49, 50, 51, 99, 100, 101]) {
+      results.push(await bookingService.createBooking({
+        user: { id: 8, email: "" },
+        payload: {
+          check_in_date: checkInDate,
+          check_out_date: checkOutDate,
+          rooms: [{ roomId: 1 }],
+          payment_amount: paymentAmount,
+        },
+      }));
+    }
+
+    assert.deepEqual(results.map((result) => result.payment_status), Array(6).fill("UNPAID"));
+    assert.deepEqual(results.map((result) => result.remaining_amount), Array(6).fill(100));
+    assert.deepEqual(results.map((result) => result.deposit_amount), Array(6).fill(50));
+    assert.deepEqual(results.map((result) => result.total_amount), Array(6).fill(100));
+    assert.deepEqual(recordedPayments.map(({ amount, status }) => ({ amount, status })), [
+      { amount: 50, status: "PENDING" },
+      { amount: 50, status: "PENDING" },
+      { amount: 50, status: "PENDING" },
+      { amount: 100, status: "PENDING" },
+      { amount: 100, status: "PENDING" },
+      { amount: 100, status: "PENDING" },
+    ]);
+    await bookingService.createBooking({
+      user: { id: 8, email: "" },
+      payload: {
+        check_in_date: checkInDate,
+        check_out_date: checkOutDate,
+        rooms: [{ roomId: 1 }],
+        payment_amount: 50,
+        payment_method: "vnpay",
+      },
+    });
+    assert.equal(recordedPayments.at(-1).paymentMethod, "vnpay");
+
+    for (const paymentAmount of [0, -1, Number.NaN, "50", 48, 52, 98, 102]) {
+      await assert.rejects(
+        () => bookingService.createBooking({
+          user: { id: 8, email: "" },
+          payload: {
+            check_in_date: checkInDate,
+            check_out_date: checkOutDate,
+            rooms: [{ roomId: 1 }],
+            payment_amount: paymentAmount,
+          },
+        }),
+        (error) => error.statusCode === 400
+      );
+    }
+
+    await assert.rejects(
+      () => bookingService.createBooking({
+        user: { id: 8, email: "" },
+        expectedTotalPrice: 101,
+        payload: {
+          check_in_date: checkInDate,
+          check_out_date: checkOutDate,
+          rooms: [{ roomId: 1 }],
+          payment_amount: 52,
+        },
+      }),
+      (error) => error.priceChanged === true
+    );
+
+    await assert.rejects(
+      () => bookingService.createBooking({
+        user: { id: 8, email: "" },
+        payload: {
+          check_in_date: checkInDate,
+          check_out_date: checkOutDate,
+          rooms: [{ roomId: 1 }],
+          payment_amount: 50,
+          payment_method: "cash",
+        },
+      }),
+      (error) => error.statusCode === 400
+    );
+  });
+
+  it("rejects creating a booking when the customer reached MAX_UNPAID_BOOKINGS_PER_USER", async () => {
+    process.env.MAX_UNPAID_BOOKINGS_PER_USER = "3";
+    const connection = {
+      beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
+    };
+    db.getConnection = async () => connection;
+    roomRepository.getRoomsWithDetailsByIds = async () => [{
+      id: 1, room_number: "A1", room_name: "Deluxe", price_per_night: 50, max_guests: 2,
+    }];
+    bookingRepository.hasBookingConflict = async () => null;
+    bookingRepository.lockUserForUnpaidBookingLimit = async (_connection, userId) => assert.equal(userId, 8);
+    bookingRepository.countUnpaidActiveBookingsForUser = async () => 3;
+    const checkInDate = addDays(getTodayDateOnly(), 1);
+    await assert.rejects(() => bookingService.createBooking({
+      user: { id: 8 },
+      payload: {
+        check_in_date: checkInDate,
+        check_out_date: addDays(checkInDate, 1),
+        rooms: [{ roomId: 1 }],
+        payment_amount: 25,
+      },
+    }), (error) => error.statusCode === 409 && /3 đơn chưa thanh toán/.test(error.message));
+  });
+
+  it("cancels expired unpaid bookings in one locked job run and logs the count", async () => {
+    process.env.UNPAID_HOLD_HOURS = "12";
+    const connection = {
+      beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
+    };
+    db.getConnection = async () => connection;
+    let holdHours;
+    const cancelledIds = [];
+    bookingRepository.getUnpaidBookingsForCancellation = async (_connection, hours) => {
+      holdHours = hours;
+      return [{ id: 4 }, { id: 9 }];
+    };
+    bookingRepository.cancelBooking = async (_connection, id) => { cancelledIds.push(id); return true; };
+    const logs = [];
+    console.log = (...args) => logs.push(args.join(" "));
+
+    const result = await bookingService.cancelExpiredUnpaidBookings();
+
+    assert.equal(holdHours, 12);
+    assert.deepEqual(cancelledIds, [4, 9]);
+    assert.deepEqual(result, { cancelledCount: 2 });
+    assert.match(logs[0], /cancelled 2 booking/);
+  });
+
+  it("does not overlap two unpaid booking cancellation runs", async () => {
+    let releaseSelection;
+    db.getConnection = async () => ({
+      beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
+    });
+    bookingRepository.getUnpaidBookingsForCancellation = () => new Promise((resolve) => { releaseSelection = resolve; });
+    const firstRun = bookingService.cancelExpiredUnpaidBookings();
+    await new Promise((resolve) => setImmediate(resolve));
+    const secondResult = await bookingService.cancelExpiredUnpaidBookings();
+    assert.deepEqual(secondResult, { skipped: true, cancelledCount: 0 });
+    releaseSelection([]);
+    assert.deepEqual(await firstRun, { cancelledCount: 0 });
+  });
 });
 
 describe("booking status updates", () => {
@@ -110,9 +368,202 @@ describe("booking status updates", () => {
 });
 
 describe("final booking payments", () => {
+  it("blocks non-admins at the pay-full route", () => {
+    for (const routePath of [
+      "/:id/pay-full",
+      "/:id/payments/:paymentId/confirm",
+      "/:id/payments/:paymentId/reject",
+    ]) {
+      const route = bookingRoutes.stack.find((layer) => layer.route?.path === routePath).route;
+      const requireAdmin = route.stack[1].handle;
+      let responseStatus;
+      let calledNext = false;
+      const response = { status: (status) => { responseStatus = status; return response; }, json: () => {} };
+
+      requireAdmin({ user: { role: "user" } }, response, () => { calledNext = true; });
+
+      assert.equal(responseStatus, 403);
+      assert.equal(calledNext, false);
+      assert.equal(route.stack.length, 3);
+    }
+  });
+
+  it("blocks non-admins in the service before opening a transaction", async () => {
+    db.getConnection = async () => { throw new Error("A non-admin must not open a transaction"); };
+
+    const result = await bookingService.payFullRemaining({ id: 5, user: { id: 42, role: "user" } });
+
+    assert.deepEqual(result, { forbidden: true });
+  });
+
+  it("rejects pay-full for cancelled bookings", async () => {
+    const calls = [];
+    db.getConnection = async () => ({
+      beginTransaction: async () => calls.push("begin"),
+      commit: async () => calls.push("commit"),
+      rollback: async () => calls.push("rollback"),
+      release: () => calls.push("release"),
+    });
+    bookingRepository.getBookingTotalById = async () => ({ total_price: 100, status: "cancelled" });
+
+    const result = await bookingService.payFullRemaining({ id: 5, user: { id: 7, role: "admin" } });
+
+    assert.deepEqual(result, { cancelled: true });
+    assert.deepEqual(calls, ["begin", "rollback", "release"]);
+  });
+
+  it("marks all pending payments failed before pay-full records the admin payment", async () => {
+    const writes = [];
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      query: async (sql) => {
+        if (sql.includes("FOR UPDATE")) return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
+        if (sql.includes("SUM(amount)")) return [[{ paid_amount: 20 }], []];
+        if (sql.includes("UPDATE payments SET status = 'FAILED'")) {
+          writes.push("failed-pending");
+          return [{ affectedRows: 2 }, []];
+        }
+        if (sql.includes("INSERT INTO payments")) {
+          writes.push("insert-paid");
+          return [{ insertId: 1 }, []];
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      },
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+    bookingRepository.getBookingDetailsForEmail = async () => null;
+
+    await bookingService.payFullRemaining({ id: 5, user: { id: 7, role: "admin" } });
+
+    assert.deepEqual(writes, ["failed-pending", "insert-paid"]);
+  });
+
+  it("rejects unsupported pay-full payment methods", async () => {
+    const result = await bookingService.payFullRemaining({
+      id: 5,
+      payment_method: "crypto",
+      user: { id: 7, role: "admin" },
+    });
+    assert.deepEqual(result, { invalidPaymentMethod: true });
+  });
+
+  it("confirms a pending payment once, records the admin, and sets paid_at in SQL", async () => {
+    let status = "PENDING";
+    let updateCount = 0;
+    let confirmationSql;
+    let confirmationParams;
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      query: async (sql, params) => {
+        if (sql.includes("FROM bookings") && sql.includes("FOR UPDATE")) {
+          return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
+        }
+        if (sql.includes("FROM payments") && sql.includes("FOR UPDATE")) {
+          return [[{ id: 9, booking_id: 5, amount: 60, status }], []];
+        }
+        if (sql.includes("SUM(amount)")) return [[{ paid_amount: 40 }], []];
+        if (sql.includes("UPDATE payments SET status = 'PAID'")) {
+          confirmationSql = sql;
+          confirmationParams = params;
+          status = "PAID";
+          updateCount += 1;
+          return [{ affectedRows: 1 }, []];
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      },
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+
+    const first = await bookingService.confirmPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
+    const second = await bookingService.confirmPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
+
+    assert.deepEqual(first, { confirmed: true });
+    assert.deepEqual(second, { alreadyConfirmed: true });
+    assert.equal(updateCount, 1);
+    assert.match(confirmationSql, /paid_at = NOW\(\)/);
+    assert.deepEqual(confirmationParams, [7, 9]);
+  });
+
+  it("rejects a payment confirmation that would exceed the booking total", async () => {
+    let updated = false;
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      query: async (sql) => {
+        if (sql.includes("FROM bookings") && sql.includes("FOR UPDATE")) {
+          return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
+        }
+        if (sql.includes("FROM payments") && sql.includes("FOR UPDATE")) {
+          return [[{ id: 9, booking_id: 5, amount: 30, status: "PENDING" }], []];
+        }
+        if (sql.includes("SUM(amount)")) return [[{ paid_amount: 80 }], []];
+        if (sql.includes("UPDATE payments SET status = 'PAID'")) updated = true;
+        return [{ affectedRows: 1 }, []];
+      },
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+
+    const result = await bookingService.confirmPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
+
+    assert.deepEqual(result, { exceedsTotal: true });
+    assert.equal(updated, false);
+  });
+
+  it("rejects confirmation for a cancelled booking", async () => {
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      query: async () => [[{ id: 5, total_price: 100, status: "cancelled" }], []],
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+
+    const result = await bookingService.confirmPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
+
+    assert.deepEqual(result, { cancelled: true });
+  });
+
+  it("rejects a pending transfer payment idempotently", async () => {
+    let status = "PENDING";
+    let updateCount = 0;
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      query: async (sql) => {
+        if (sql.includes("FROM bookings") && sql.includes("FOR UPDATE")) {
+          return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
+        }
+        if (sql.includes("FROM payments") && sql.includes("FOR UPDATE")) {
+          return [[{ id: 9, booking_id: 5, amount: 50, status }], []];
+        }
+        if (sql.includes("UPDATE payments SET status = 'FAILED'")) {
+          status = "FAILED";
+          updateCount += 1;
+          return [{ affectedRows: 1 }, []];
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      },
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+
+    const first = await bookingService.rejectPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
+    const second = await bookingService.rejectPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
+
+    assert.deepEqual(first, { rejected: true });
+    assert.deepEqual(second, { alreadyRejected: true });
+    assert.equal(updateCount, 1);
+  });
+
   it("serializes concurrent retries so only one remaining payment is recorded", async () => {
     let paidAmount = 40;
     let paymentCount = 0;
+    let confirmedBy;
     let transactionQueue = Promise.resolve();
 
     db.getConnection = async () => {
@@ -126,13 +577,17 @@ describe("final booking payments", () => {
               releaseTransaction = resolve;
             });
             await previousTransaction;
-            return [[{ id: 5, total_price: 100, owner_user_id: 42 }], []];
+            return [[{ id: 5, total_price: 100, status: "BOOKED", owner_user_id: 42 }], []];
           }
           if (sql.includes("SUM(amount)")) {
             return [[{ paid_amount: paidAmount }], []];
           }
+          if (sql.includes("UPDATE payments SET status = 'FAILED'")) {
+            return [{ affectedRows: 1 }, []];
+          }
           if (sql.includes("INSERT INTO payments")) {
             paidAmount += Number(params[1]);
+            confirmedBy = params[4];
             paymentCount += 1;
             return [{ insertId: paymentCount }, []];
           }
@@ -148,15 +603,16 @@ describe("final booking payments", () => {
     const results = await Promise.all([
       bookingService.payFullRemaining({
         id: 5,
-        user: { id: 42, role: "user" },
+        user: { id: 7, role: "admin" },
       }),
       bookingService.payFullRemaining({
         id: 5,
-        user: { id: 42, role: "user" },
+        user: { id: 7, role: "admin" },
       }),
     ]);
 
     assert.equal(paymentCount, 1);
+    assert.equal(confirmedBy, 7);
     assert.equal(paidAmount, 100);
     assert.equal(results.filter((result) => result.remaining_amount === 0).length, 1);
     assert.equal(results.filter((result) => result.alreadyPaid).length, 1);
