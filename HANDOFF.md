@@ -142,7 +142,7 @@ Hai repo riêng, cùng ở nhánh `payment` tại lần kiểm tra:
 
 | Repo | HEAD gần nhất | File chưa commit (`git status --short`) |
 |---|---|---|
-| `hotel-back` | `dbcb541` — `21` | Không có |
+| `hotel-back` | Commit chứa handoff này (`Update project handoff status`); trước khi sửa file HEAD là `dbcb541` — `21` | Không có sau commit |
 | `hotel-admin` | `cabedef` — `21` | Không có |
 
 Các file frontend booking đã sửa trong phần thanh toán: `src/components/BookingPages/BookingTable.jsx`, `src/pages/Admin/Bookings.jsx`, `src/pages/MyBookings.jsx`, `src/services/bookingService.jsx`. `src/components/ChatbotWidget.jsx` có sửa trong các commit chatbot trước đó; ở giai đoạn thanh toán nó được kiểm tra về tỷ lệ cọc nhưng không sửa. `src/pages/BookingPage.jsx` cũng được kiểm tra về `payment_amount`, không sửa trong các bước thanh toán này.
