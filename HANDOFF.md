@@ -16,21 +16,20 @@
 | Thanh toán 4: số tiền do server tính; payment mới `PENDING` | Đã xong | `utils/paymentAmounts.js`, `services/bookingService.js`, `services/aiBookingDraftService.js`, `services/chatbotBookingService.js`, `controllers/bookingController.js`, test backend liên quan |
 | Thanh toán 5: pay-full admin-only | Đã xong | `routes/bookingRoutes.js`, `services/bookingService.js`, `controllers/bookingController.js`, `repositories/paymentRepository.js`, `tests/booking.test.js` |
 | Thanh toán 6 và bổ sung A/B: admin xác nhận/từ chối, danh sách payments, UI admin, pay-full làm payment chờ thành FAILED | Đã xong trong code và test mock | `routes/bookingRoutes.js`, `controllers/bookingController.js`, `services/bookingService.js`, `repositories/paymentRepository.js`, `repositories/bookingRepository.js`, `hotel-admin/src/services/bookingService.jsx`, `hotel-admin/src/pages/Admin/Bookings.jsx`, `hotel-admin/src/components/BookingPages/BookingTable.jsx`, `hotel-admin/src/pages/MyBookings.jsx`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
-| Thanh toán 7: job hủy UNPAID quá hạn, giới hạn đơn UNPAID mỗi khách | Đã viết trong workspace; **chưa được chủ dự án duyệt diff**; chưa kiểm chứng trên MySQL thật | `server.js`, `services/bookingService.js`, `repositories/bookingRepository.js`, `.env.example`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
+| Thanh toán 7: job hủy UNPAID quá hạn, giới hạn đơn UNPAID mỗi khách | Đã commit trong `b579bac`; **chưa được chủ dự án duyệt diff**; cần sửa lại theo quyết định mới (sau mục 10); chưa kiểm chứng trên MySQL thật | `server.js`, `services/bookingService.js`, `repositories/bookingRepository.js`, `.env.example`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
 | Thanh toán 8: khi hủy không đặt phòng thành `available` | Chưa làm; code hiện tại vẫn đặt phòng thành available ở nhánh `cancelled` của `updateBookingStatus` | `services/bookingService.js` |
 | Thanh toán 9: bắt lỗi lời gọi email không await trong createBooking | Chưa làm; `sendBookingConfirmation` vẫn gọi không await, `try/catch` hiện tại không bắt rejection bất đồng bộ | `services/bookingService.js` |
 | Thanh toán 10: lỗi nghiệp vụ createBooking trả 400/409 phù hợp | Chưa hoàn tất; hiện có statusCode cho một số lỗi như payment sai và vượt hạn mức, nhưng chưa chuẩn hóa mọi lỗi nghiệp vụ | `services/bookingService.js`, `controllers/bookingController.js` |
 
-**Lưu ý về mục 7:** code hiện có job chạy lúc server khởi động rồi mỗi giờ; job khóa booking `BOOKED`, chỉ chọn đơn không có payment `PAID`, chuyển sang `cancelled` và log số lượng. Hạn mức mặc định là 3 booking `BOOKED` chưa có payment `PAID` mỗi user. Diff mục này chưa được chủ dự án duyệt. Các test hiện tại dùng mock; chưa xác minh hành vi trên MySQL thật hoặc khi chạy nhiều instance.
+**Lưu ý về mục 7:** code hiện đã nằm trong commit `b579bac` (chạy lúc server khởi động rồi mỗi giờ; khóa booking `BOOKED`, chỉ chọn đơn không có payment `PAID`, chuyển sang `cancelled` và log số lượng; hạn mức mặc định 3 booking `BOOKED` chưa có payment `PAID` mỗi user), nhưng **chưa được chủ dự án duyệt diff** và sẽ được cập nhật lại sau mục 10 theo quyết định ở mục 3 & 5. Các test hiện tại dùng mock; chưa xác minh hành vi trên MySQL thật hoặc khi chạy nhiều instance.
 
-### Các sửa nhỏ chatbot được kiểm tra trong code
+### Các việc nhỏ chatbot còn nợ
 
-- **Có:** system prompt coi tin nhắn khách/lịch sử/kết quả tool là dữ liệu không đáng tin; có bộ phát hiện một số prompt injection. Test có `ignore previous instructions` và `Bỏ qua chỉ dẫn hệ thống`. Chưa thấy test trực tiếp cụm “quên chỉ dẫn”.
-- **Chưa làm:** chuẩn hóa `đ` thành `d`. `normalizeRoomName` bỏ dấu combining sau NFD nhưng không đổi `đ`; `get_policy` dùng token khớp chính xác.
-- **Chưa làm:** `get_policy` tính điểm. Hiện tại yêu cầu mọi keyword của topic có mặt trong token của chunk; nếu không khớp thì trả toàn bộ knowledge category policy/FAQ.
-- **Một phần:** history và kiểm tra prompt injection chuẩn hóa NFC. Message hiện tại được đưa vào prompt nguyên trạng; chưa thấy normalize NFC trước khi gửi model.
-- **Đã có test:** query availability dùng cùng query cho context và tool, bao gồm hold của user; có test loại phòng được chọn hết thì tool không đổi sang loại khác. Có test repository trả 0 phòng khi không có room.
-- **Đã có trong code:** formatter ghi `ĐÃ HẾT PHÒNG (0 phòng trống...)`, system prompt dặn báo hết và không tự đổi loại phòng. Chưa thấy test trực tiếp chuỗi prompt khi available_rooms bằng 0.
+- **Chặn "quên chỉ dẫn":** regex `isPromptInjection` hiện chỉ có `(?:bỏ qua|làm ngơ|ghi đè)` ở vế tiếng Việt, chưa chặn cụm `"quên chỉ dẫn"` (cần chặn mà không chặn nhầm `"quên mật khẩu, hướng dẫn mình"`).
+- **Chuẩn hóa `đ -> d` trong `get_policy`:** `normalizeRoomName` bỏ dấu combining sau NFD nhưng chưa đổi `đ/Đ` thành `d`, làm lệch khớp từ khóa không dấu.
+- **`get_policy` tính điểm:** hiện yêu cầu mọi keyword của `topic` đều có mặt (exact token match), không khớp thì trả toàn bộ policy + FAQ; cần chuyển sang chấm điểm theo mức khớp từ khóa.
+- **Chuẩn hóa Unicode NFC cho `message`:** `history` và `isPromptInjection` đã normalize NFC, nhưng `message` hiện tại vẫn đưa vào classifier/prompt nguyên trạng, chưa normalize NFC ở đầu request.
+- **Đã có:** query availability dùng chung cho context và tool (bao gồm hold của user), loại phòng không có room trả `0`, loại phòng chọn đã hết thì báo hết không tự đổi loại khác.
 
 ### Rủi ro mức cọc
 
@@ -62,18 +61,18 @@
 
 ## 5. Việc còn lại theo thứ tự ưu tiên
 
-1. **Làm mục 8 trước mục 7.** Tiêu chí: hủy booking không gọi cập nhật room thành `available`; chỉ `checked_out` mới trả phòng về available; có test xác nhận. Cần làm trước vì job mục 7 tự hủy booking.
-2. **Chốt chính sách hủy/hoàn cọc.** Tiêu chí: chủ dự án quyết định rõ cách xử lý payment `PENDING` và tiền đã `PAID` khi khách hoặc job hủy booking; sau đó mới thêm logic và test.
-3. **Hoàn thiện mục 7, xin duyệt diff và xác minh trên DB bản sao.** Tiêu chí: job chỉ hủy booking `BOOKED` quá hạn không có payment `PAID`; bỏ qua `checked_in`, booking đã hủy và booking có payment `PAID`; không cập nhật booking trùng; log số lượng; giới hạn user trả 409 khi đạt ngưỡng; cấu hình mặc định 24 giờ và 3 đơn được đọc từ env. Chốt trước đó có bỏ qua payment `PENDING` còn mới hay không.
-4. **Làm mục 9.** Tiêu chí: rejection của email không await trong `createBooking` được bắt và không gây unhandled rejection; có test.
-5. **Làm mục 10.** Tiêu chí: lỗi nghiệp vụ được map nhất quán sang 400 hoặc 409, lỗi hệ thống vẫn là 500; có test controller/service cho các nhánh chính.
-6. **Kiểm tra production readiness của các mục thanh toán 1–7.** Tiêu chí: xác minh backup, ledger, SQL và concurrency trên DB bản sao; sau đó triển khai mục 2–7 cùng một đợt, không tách riêng.
-7. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. Chưa triển khai.
+1. **Làm mục 8.** Tiêu chí: hủy booking không gọi cập nhật room thành `available`; chỉ `checked_out` mới trả phòng về available; có test xác nhận.
+2. **Làm mục 9.** Tiêu chí: rejection của email không await trong `createBooking` được bắt và không gây unhandled rejection; có test.
+3. **Làm mục 10.** Tiêu chí: lỗi nghiệp vụ được map nhất quán sang 400 hoặc 409, lỗi hệ thống vẫn là 500; có test controller/service cho các nhánh chính.
+4. **Xem lại và sửa mục 7 (sau mục 10).** Trước khi sửa, xuất diff của commit `b579bac` (`git show b579bac --output=..\m7.diff -- . ":(exclude)*.patch"`) để chủ dự án duyệt, rồi cập nhật theo hai quyết định đã chốt bên dưới và xác minh trên DB bản sao.
+5. **Kiểm tra production readiness của các mục thanh toán 1–7.** Tiêu chí: xác minh backup, ledger, SQL và concurrency trên DB bản sao; sau đó triển khai mục 2–7 cùng một đợt, không tách riêng.
+6. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. Chưa triển khai.
 
-### Quyết định cần chủ dự án chốt
+### Quyết định chủ dự án đã chốt cho mục 7 và hủy đơn
 
-- Job tự hủy có bỏ qua booking còn payment `PENDING` chưa quá hạn hay không? Code hiện tại chỉ loại booking đã có payment `PAID`, nên payment `PENDING` vẫn nằm trong tập ứng viên nếu booking quá hold.
-- Khi booking bị hủy, chính sách hoàn tiền cọc đã `PAID` là gì? Hiện chưa có luồng refund; `REFUNDED` mới là status quy ước.
+- **Job tự hủy đơn quá hạn:** Chỉ hủy đơn `BOOKED` quá `UNPAID_HOLD_HOURS` khi **không có payment `PAID`** và **không có payment `PENDING` nào được tạo trong 48 giờ gần đây** (hằng số cấu hình trong `.env`). Khi hủy, chuyển các payment `PENDING` của đơn thành `FAILED` trong cùng transaction. Không hủy đơn `checked_in`. Job không được đổi trạng thái phòng.
+- **Quyền hủy đơn & trạng thái payment khi hủy:** Khách chỉ tự hủy được đơn chưa có payment `PAID` (nếu đã có `PAID` thì trả `409`, hướng dẫn liên hệ lễ tân). Admin hủy được mọi đơn (theo luồng chuyển trạng thái hợp lệ). Khi hủy, các payment `PENDING` chuyển thành `FAILED`, còn `PAID` giữ nguyên. Chưa làm luồng hoàn tiền.
+- **Chính sách hoàn cọc & thống kê doanh thu:** Chính sách hoàn tiền cọc (`REFUNDED`) hiện chưa có. Lưu ý `dashboardRepository` (`getDashboardSummary` và `getBookingTrend`) đang lọc `WHERE LOWER(b.status) != 'cancelled'`, nên tiền `PAID` trên các đơn đã bị hủy hiện bị bỏ qua khi tính `collected_revenue`.
 
 ## 6. Rủi ro và điều chưa kiểm chứng
 
@@ -84,6 +83,7 @@
 - Không deploy mục 2–7 riêng lẻ. Migration và thay đổi ứng dụng cần được đưa cùng đợt để trạng thái dữ liệu, endpoint và UI không lệch nhau.
 - Migration 004 chuyển dữ liệu `PARTIAL_PAID` cũ thành `PAID`; rollback không khôi phục được giá trị cũ. Sao lưu trước khi áp dụng.
 - Frontend build thành công; Vite báo bundle JavaScript lớn hơn 500 kB sau minify.
+- `npm run lint` ở `hotel-admin` đang báo 4 lỗi `no-unused-vars` có sẵn tại `src/pages/BookingPage.jsx` (`scanningIdCard`, `idCardMessage`, `handleIdCardPhotoChange`, `handleScanIdCard` thuộc tính năng quét CCCD dở dang từ trước — không tự ý xóa/sửa).
 - `BookingPage.jsx` và `ChatbotWidget.jsx` đang ghi cứng cọc 50%; nếu `DEPOSIT_PERCENT` khác 50, payment amount từ UI có thể bị server từ chối.
 
 ## 7. Cách chạy
@@ -147,4 +147,4 @@ Hai repo riêng, cùng ở nhánh `payment` tại lần kiểm tra:
 
 Các file frontend booking đã sửa trong phần thanh toán: `src/components/BookingPages/BookingTable.jsx`, `src/pages/Admin/Bookings.jsx`, `src/pages/MyBookings.jsx`, `src/services/bookingService.jsx`. `src/components/ChatbotWidget.jsx` có sửa trong các commit chatbot trước đó; ở giai đoạn thanh toán nó được kiểm tra về tỷ lệ cọc nhưng không sửa. `src/pages/BookingPage.jsx` cũng được kiểm tra về `payment_amount`, không sửa trong các bước thanh toán này.
 
-Lưu ý về trạng thái đã có: commit `dbcb541` (parent của các commit handoff) của `hotel-back` chứa `a.patch` và `thaydoi.patch`; HEAD `cabedef` của `hotel-admin` chứa `a.patch`. Các patch này vẫn tracked trong lịch sử hiện tại, không phải file chưa commit của lần sửa handoff. Không thêm `.env` hoặc `*.patch` vào commit mới.
+Lưu ý về trạng thái patch: các file `a.patch`, `thaydoi.patch` đã được gỡ khỏi git index (`git rm --cached`) và chặn bởi `*.patch` trong `.gitignore` ở cả hai repo. Không thêm `.env` hoặc `*.patch` vào commit mới.
