@@ -6,6 +6,7 @@ const roomRepository = require("../repositories/roomRepository");
 const customerRepository = require("../repositories/customerRepository");
 const paymentRepository = require("../repositories/paymentRepository");
 const bookingService = require("../services/bookingService");
+const emailService = require("../services/emailService");
 const bookingController = require("../controllers/bookingController");
 const bookingRoutes = require("../routes/bookingRoutes");
 const { addDays } = require("../utils/dateExtractor");
@@ -34,6 +35,7 @@ const originalCountUnpaidActiveBookingsForUser = bookingRepository.countUnpaidAc
 const originalGetUnpaidBookingsForCancellation = bookingRepository.getUnpaidBookingsForCancellation;
 const originalCancelBooking = bookingRepository.cancelBooking;
 const originalConsoleLog = console.log;
+const originalSendBookingConfirmation = emailService.sendBookingConfirmation;
 
 afterEach(() => {
   db.getConnection = originalGetConnection;
@@ -56,6 +58,7 @@ afterEach(() => {
   bookingRepository.getUnpaidBookingsForCancellation = originalGetUnpaidBookingsForCancellation;
   bookingRepository.cancelBooking = originalCancelBooking;
   console.log = originalConsoleLog;
+  emailService.sendBookingConfirmation = originalSendBookingConfirmation;
   if (originalDepositPercent === undefined) delete process.env.DEPOSIT_PERCENT;
   else process.env.DEPOSIT_PERCENT = originalDepositPercent;
   if (originalUnpaidHoldHours === undefined) delete process.env.UNPAID_HOLD_HOURS;
@@ -212,6 +215,52 @@ describe("booking payment status", () => {
       }),
       (error) => error.statusCode === 400
     );
+  });
+
+  it("still creates the booking and logs the error when the confirmation email rejects or throws", async () => {
+    db.getConnection = async () => ({
+      beginTransaction: async () => { }, commit: async () => { }, rollback: async () => { }, release: () => { },
+    });
+    roomRepository.getRoomsWithDetailsByIds = async () => [{
+      id: 1, room_number: "A1", room_name: "Deluxe", price_per_night: 50, max_guests: 2,
+    }];
+    bookingRepository.hasBookingConflict = async () => null;
+    bookingRepository.lockUserForUnpaidBookingLimit = async () => { };
+    bookingRepository.countUnpaidActiveBookingsForUser = async () => 0;
+    customerRepository.findCustomerIdByUserId = async () => 8;
+    bookingRepository.createBooking = async () => 21;
+    bookingRepository.createBookingDetails = async () => { };
+    paymentRepository.createPayment = async () => { };
+    paymentRepository.getPaidAmountByBookingId = async () => 0;
+    const checkInDate = addDays(getTodayDateOnly(), 1);
+    const payload = {
+      check_in_date: checkInDate,
+      check_out_date: addDays(checkInDate, 1),
+      rooms: [{ roomId: 1 }],
+      payment_amount: 25,
+    };
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    const errors = [];
+    const originalConsoleError = console.error;
+    console.error = (...args) => errors.push(args);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      for (const failure of [
+        async () => { throw new Error("smtp down"); },
+        () => { throw new Error("sync failure"); },
+      ]) {
+        emailService.sendBookingConfirmation = failure;
+        const result = await bookingService.createBooking({ user: { id: 8, email: "a@b.c" }, payload });
+        assert.equal(result.bookingId, 21);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    } finally {
+      console.error = originalConsoleError;
+      process.off("unhandledRejection", onUnhandled);
+    }
+    assert.equal(errors.length, 2);
+    assert.deepEqual(unhandled, []);
   });
 
   it("rejects creating a booking when the customer reached MAX_UNPAID_BOOKINGS_PER_USER", async () => {

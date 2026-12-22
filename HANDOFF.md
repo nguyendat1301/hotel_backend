@@ -17,8 +17,8 @@
 | Thanh toán 5: pay-full admin-only | Đã xong | `routes/bookingRoutes.js`, `services/bookingService.js`, `controllers/bookingController.js`, `repositories/paymentRepository.js`, `tests/booking.test.js` |
 | Thanh toán 6 và bổ sung A/B: admin xác nhận/từ chối, danh sách payments, UI admin, pay-full làm payment chờ thành FAILED | Đã xong trong code và test mock | `routes/bookingRoutes.js`, `controllers/bookingController.js`, `services/bookingService.js`, `repositories/paymentRepository.js`, `repositories/bookingRepository.js`, `hotel-admin/src/services/bookingService.jsx`, `hotel-admin/src/pages/Admin/Bookings.jsx`, `hotel-admin/src/components/BookingPages/BookingTable.jsx`, `hotel-admin/src/pages/MyBookings.jsx`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
 | Thanh toán 7: job hủy UNPAID quá hạn, giới hạn đơn UNPAID mỗi khách | Đã commit trong `b579bac`; **chưa được chủ dự án duyệt diff**; cần sửa lại theo quyết định mới (sau mục 10); chưa kiểm chứng trên MySQL thật | `server.js`, `services/bookingService.js`, `repositories/bookingRepository.js`, `.env.example`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
-| Thanh toán 8: khi hủy không đặt phòng thành `available` | Chưa làm; code hiện tại vẫn đặt phòng thành available ở nhánh `cancelled` của `updateBookingStatus` | `services/bookingService.js` |
-| Thanh toán 9: bắt lỗi lời gọi email không await trong createBooking | Chưa làm; `sendBookingConfirmation` vẫn gọi không await, `try/catch` hiện tại không bắt rejection bất đồng bộ | `services/bookingService.js` |
+| Thanh toán 8: khi hủy không đặt phòng thành `available` | Đã xong, commit `f5d2a96`: chỉ `checked_out` mới trả phòng về `available`; hủy đơn không đụng `room.status`. Quy tắc chuyển trạng thái đã chặn sẵn `checked_in -> cancelled` (chỉ `booked -> checked_in/cancelled`, `checked_in -> checked_out`), có test `rejects invalid transitions...` | `services/bookingService.js`, `tests/booking.test.js` |
+| Thanh toán 9: bắt lỗi lời gọi email không await trong createBooking | Đã xong: lời gọi gửi email bọc trong `Promise.resolve().then(...).catch(...)` (bắt cả rejection lẫn lỗi đồng bộ), có test | `services/bookingService.js`, `tests/booking.test.js` |
 | Thanh toán 10: lỗi nghiệp vụ createBooking trả 400/409 phù hợp | Chưa hoàn tất; hiện có statusCode cho một số lỗi như payment sai và vượt hạn mức, nhưng chưa chuẩn hóa mọi lỗi nghiệp vụ | `services/bookingService.js`, `controllers/bookingController.js` |
 
 **Lưu ý về mục 7:** code hiện đã nằm trong commit `b579bac` (chạy lúc server khởi động rồi mỗi giờ; khóa booking `BOOKED`, chỉ chọn đơn không có payment `PAID`, chuyển sang `cancelled` và log số lượng; hạn mức mặc định 3 booking `BOOKED` chưa có payment `PAID` mỗi user), nhưng **chưa được chủ dự án duyệt diff** và sẽ được cập nhật lại sau mục 10 theo quyết định ở mục 3 & 5. Các test hiện tại dùng mock; chưa xác minh hành vi trên MySQL thật hoặc khi chạy nhiều instance.
@@ -30,6 +30,10 @@
 - **`get_policy` tính điểm:** hiện yêu cầu mọi keyword của `topic` đều có mặt (exact token match), không khớp thì trả toàn bộ policy + FAQ; cần chuyển sang chấm điểm theo mức khớp từ khóa.
 - **Chuẩn hóa Unicode NFC cho `message`:** `history` và `isPromptInjection` đã normalize NFC, nhưng `message` hiện tại vẫn đưa vào classifier/prompt nguyên trạng, chưa normalize NFC ở đầu request.
 - **Đã có:** query availability dùng chung cho context và tool (bao gồm hold của user), loại phòng không có room trả `0`, loại phòng chọn đã hết thì báo hết không tự đổi loại khác.
+
+### Rủi ro dữ liệu `room.status` cũ
+
+Trước mục 8, hủy đơn luôn đặt phòng về `available` (kể cả khi phòng đang `occupied` vì đơn khác). Dữ liệu `room.status` hiện có trên DB có thể đã sai do lỗi đó. Cần rà bằng truy vấn chỉ-đọc xem trước (ví dụ phòng `available` nhưng có booking `checked_in` bao trùm hôm nay, hoặc phòng `occupied` không còn booking `checked_in`); **không tự sửa dữ liệu**, chủ dự án quyết định sau khi xem kết quả.
 
 ### Rủi ro mức cọc
 
@@ -61,12 +65,10 @@
 
 ## 5. Việc còn lại theo thứ tự ưu tiên
 
-1. **Làm mục 8.** Tiêu chí: hủy booking không gọi cập nhật room thành `available`; chỉ `checked_out` mới trả phòng về available; có test xác nhận.
-2. **Làm mục 9.** Tiêu chí: rejection của email không await trong `createBooking` được bắt và không gây unhandled rejection; có test.
-3. **Làm mục 10.** Tiêu chí: lỗi nghiệp vụ được map nhất quán sang 400 hoặc 409, lỗi hệ thống vẫn là 500; có test controller/service cho các nhánh chính.
-4. **Xem lại và sửa mục 7 (sau mục 10).** Trước khi sửa, xuất diff của commit `b579bac` (`git show b579bac --output=..\m7.diff -- . ":(exclude)*.patch"`) để chủ dự án duyệt, rồi cập nhật theo hai quyết định đã chốt bên dưới và xác minh trên DB bản sao.
-5. **Kiểm tra production readiness của các mục thanh toán 1–7.** Tiêu chí: xác minh backup, ledger, SQL và concurrency trên DB bản sao; sau đó triển khai mục 2–7 cùng một đợt, không tách riêng.
-6. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. Chưa triển khai.
+1. **Làm mục 10.** Tiêu chí: lỗi nghiệp vụ được map nhất quán sang 400/403/404/409, lỗi hệ thống vẫn là 500 (log đầy đủ, không lộ chi tiết nội bộ); có test controller/service cho các nhánh chính.
+2. **Xem lại và sửa mục 7 (sau mục 10).** Trước khi sửa, xuất diff của commit `b579bac` (`git show b579bac --output=..\m7.diff -- . ":(exclude)*.patch"`) để chủ dự án duyệt, rồi cập nhật theo hai quyết định đã chốt bên dưới và xác minh trên DB bản sao.
+3. **Kiểm tra production readiness của các mục thanh toán 1–7.** Tiêu chí: xác minh backup, ledger, SQL và concurrency trên DB bản sao; sau đó triển khai mục 2–7 cùng một đợt, không tách riêng.
+4. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. Chưa triển khai.
 
 ### Quyết định chủ dự án đã chốt cho mục 7 và hủy đơn
 
@@ -100,7 +102,7 @@ npm test
 
 `npm test` chạy `npm run test:regular`. Test Gemini live chỉ bật khi `RUN_LIVE_GEMINI=1`; không đặt biến đó khi chạy bộ test thông thường.
 
-Kết quả gần nhất đã quan sát: 125 test, 121 pass, 0 fail, 4 skipped. Kết quả này trước khi viết file handoff.
+Kết quả gần nhất đã quan sát (sau mục 9): 127 test, 123 pass, 0 fail, 4 skipped.
 
 ### Migrate
 
@@ -142,9 +144,9 @@ Hai repo riêng, cùng ở nhánh `payment` tại lần kiểm tra:
 
 | Repo | HEAD gần nhất | File chưa commit (`git status --short`) |
 |---|---|---|
-| `hotel-back` | Commit chứa phiên bản handoff hiện tại; HEAD trước khi sửa file là `dbcb541` — `21` | Không có sau commit |
-| `hotel-admin` | `cabedef` — `21` | Không có |
+| `hotel-back` | Commit mục 9 + cập nhật handoff/`*.diff` (sau `f5d2a96` — mục 8, `e9466ad` — dọn patch) | Không có sau commit |
+| `hotel-admin` | Commit thêm `*.diff` vào `.gitignore` (sau `9a868f6` — dọn patch, `cabedef` — `21`) | Không có sau commit |
 
 Các file frontend booking đã sửa trong phần thanh toán: `src/components/BookingPages/BookingTable.jsx`, `src/pages/Admin/Bookings.jsx`, `src/pages/MyBookings.jsx`, `src/services/bookingService.jsx`. `src/components/ChatbotWidget.jsx` có sửa trong các commit chatbot trước đó; ở giai đoạn thanh toán nó được kiểm tra về tỷ lệ cọc nhưng không sửa. `src/pages/BookingPage.jsx` cũng được kiểm tra về `payment_amount`, không sửa trong các bước thanh toán này.
 
-Lưu ý về trạng thái patch: các file `a.patch`, `thaydoi.patch` đã được gỡ khỏi git index (`git rm --cached`) và chặn bởi `*.patch` trong `.gitignore` ở cả hai repo. Không thêm `.env` hoặc `*.patch` vào commit mới.
+Lưu ý về trạng thái patch/diff: các file `a.patch`, `thaydoi.patch` đã được gỡ khỏi git index (`git rm --cached`), và cả `*.patch` lẫn `*.diff` đã được thêm vào `.gitignore` ở cả hai repo. Không thêm `.env`, `*.patch` hoặc `*.diff` vào commit mới.

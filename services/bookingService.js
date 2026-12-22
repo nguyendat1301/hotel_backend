@@ -226,11 +226,11 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
 
     await connection.commit();
 
-    // 11. Send confirmation email (after commit, with error isolated)
-    try {
-      const recipientEmail = payload.email || (user ? user.email : "");
-      if (recipientEmail) {
-        emailService.sendBookingConfirmation(recipientEmail, {
+    // 11. Send confirmation email after commit; a failure must never break the booking.
+    const recipientEmail = payload.email || (user ? user.email : "");
+    if (recipientEmail) {
+      Promise.resolve()
+        .then(() => emailService.sendBookingConfirmation(recipientEmail, {
           bookingId,
           customerName: payload.full_name || (user ? user.user_name : ""),
           checkInDate,
@@ -239,10 +239,10 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
           paymentStatus: derivePaymentStatus(calculatedTotalPrice, paidAmount),
           rooms: roomDetailsToInsert,
           totalRooms: roomDetailsToInsert.length,
+        }))
+        .catch((emailErr) => {
+          console.error("Gửi email xác nhận thất bại (đơn đặt phòng vẫn thành công):", emailErr);
         });
-      }
-    } catch (emailErr) {
-      console.error("Gửi email xác nhận thất bại (đơn đặt phòng vẫn thành công):", emailErr);
     }
 
     return {
