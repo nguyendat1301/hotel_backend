@@ -99,7 +99,7 @@ describe("booking payment status", () => {
     const originalGetBookingsService = bookingService.getBookings;
     const flags = [];
     bookingService.getBookings = async (args) => { flags.push(args.includeSensitivePayments); return {}; };
-    const res = { json: () => {}, status: () => res };
+    const res = { json: () => { }, status: () => res };
     try {
       await bookingController.getBookings({ query: {}, user: { role: "customer" } }, res);
       await bookingController.getBookings({ query: {}, user: { role: "admin" } }, res);
@@ -113,20 +113,20 @@ describe("booking payment status", () => {
   it("records customer selections as PENDING and returns UNPAID until admin confirmation", async () => {
     process.env.DEPOSIT_PERCENT = "50";
     db.getConnection = async () => ({
-      beginTransaction: async () => {},
-      commit: async () => {},
-      rollback: async () => {},
-      release: () => {},
+      beginTransaction: async () => { },
+      commit: async () => { },
+      rollback: async () => { },
+      release: () => { },
     });
     roomRepository.getRoomsWithDetailsByIds = async () => [{
       id: 1, room_number: "A1", room_name: "Deluxe", price_per_night: 50, max_guests: 2,
     }];
     bookingRepository.hasBookingConflict = async () => null;
-    bookingRepository.lockUserForUnpaidBookingLimit = async () => {};
+    bookingRepository.lockUserForUnpaidBookingLimit = async () => { };
     bookingRepository.countUnpaidActiveBookingsForUser = async () => 0;
     customerRepository.findCustomerIdByUserId = async () => 8;
     bookingRepository.createBooking = async () => 20;
-    bookingRepository.createBookingDetails = async () => {};
+    bookingRepository.createBookingDetails = async () => { };
     const recordedPayments = [];
     paymentRepository.createPayment = async (_connection, payment) => recordedPayments.push(payment);
     paymentRepository.getPaidAmountByBookingId = async () => 0;
@@ -217,7 +217,7 @@ describe("booking payment status", () => {
   it("rejects creating a booking when the customer reached MAX_UNPAID_BOOKINGS_PER_USER", async () => {
     process.env.MAX_UNPAID_BOOKINGS_PER_USER = "3";
     const connection = {
-      beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
+      beginTransaction: async () => { }, commit: async () => { }, rollback: async () => { }, release: () => { },
     };
     db.getConnection = async () => connection;
     roomRepository.getRoomsWithDetailsByIds = async () => [{
@@ -241,7 +241,7 @@ describe("booking payment status", () => {
   it("cancels expired unpaid bookings in one locked job run and logs the count", async () => {
     process.env.UNPAID_HOLD_HOURS = "12";
     const connection = {
-      beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
+      beginTransaction: async () => { }, commit: async () => { }, rollback: async () => { }, release: () => { },
     };
     db.getConnection = async () => connection;
     let holdHours;
@@ -265,7 +265,7 @@ describe("booking payment status", () => {
   it("does not overlap two unpaid booking cancellation runs", async () => {
     let releaseSelection;
     db.getConnection = async () => ({
-      beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
+      beginTransaction: async () => { }, commit: async () => { }, rollback: async () => { }, release: () => { },
     });
     bookingRepository.getUnpaidBookingsForCancellation = () => new Promise((resolve) => { releaseSelection = resolve; });
     const firstRun = bookingService.cancelExpiredUnpaidBookings();
@@ -304,14 +304,46 @@ describe("booking status updates", () => {
     });
 
     assert.deepEqual(result, {});
-    assert.equal(calls[0], "begin");
-    assert.deepEqual(calls[1], ["booking", connection, { id: 12, status: "cancelled" }]);
-    assert.deepEqual(calls[2], [
-      "room",
-      connection,
-      { bookingId: 12, roomStatus: "available" },
+    assert.deepEqual(calls, [
+      "begin",
+      ["booking", connection, { id: 12, status: "cancelled" }],
+      "commit",
+      "release",
     ]);
-    assert.deepEqual(calls.slice(3), ["commit", "release"]);
+  });
+
+  it("sets rooms back to available only when checking out", async () => {
+    const calls = [];
+    const connection = {
+      beginTransaction: async () => calls.push("begin"),
+      commit: async () => calls.push("commit"),
+      rollback: async () => calls.push("rollback"),
+      release: () => calls.push("release"),
+    };
+    db.getConnection = async () => connection;
+    bookingRepository.getBookingForStatusUpdate = async () => ({
+      status: "checked_in",
+      user_id: 42,
+    });
+    bookingRepository.updateBookingStatus = async (tx, update) =>
+      calls.push(["booking", tx, update]);
+    roomRepository.updateRoomStatusByBookingId = async (tx, update) =>
+      calls.push(["room", tx, update]);
+
+    const result = await bookingService.updateBookingStatus({
+      id: 12,
+      status: "checked_out",
+      user: { id: 1, role: "admin" },
+    });
+
+    assert.deepEqual(result, {});
+    assert.deepEqual(calls, [
+      "begin",
+      ["booking", connection, { id: 12, status: "checked_out" }],
+      ["room", connection, { bookingId: 12, roomStatus: "available" }],
+      "commit",
+      "release",
+    ]);
   });
 
   it("rejects invalid transitions without writing either record", async () => {
@@ -378,7 +410,7 @@ describe("final booking payments", () => {
       const requireAdmin = route.stack[1].handle;
       let responseStatus;
       let calledNext = false;
-      const response = { status: (status) => { responseStatus = status; return response; }, json: () => {} };
+      const response = { status: (status) => { responseStatus = status; return response; }, json: () => { } };
 
       requireAdmin({ user: { role: "user" } }, response, () => { calledNext = true; });
 
@@ -415,7 +447,7 @@ describe("final booking payments", () => {
   it("marks all pending payments failed before pay-full records the admin payment", async () => {
     const writes = [];
     db.getConnection = async () => ({
-      beginTransaction: async () => {},
+      beginTransaction: async () => { },
       query: async (sql) => {
         if (sql.includes("FOR UPDATE")) return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
         if (sql.includes("SUM(amount)")) return [[{ paid_amount: 20 }], []];
@@ -429,9 +461,9 @@ describe("final booking payments", () => {
         }
         throw new Error(`Unexpected query: ${sql}`);
       },
-      commit: async () => {},
-      rollback: async () => {},
-      release: () => {},
+      commit: async () => { },
+      rollback: async () => { },
+      release: () => { },
     });
     bookingRepository.getBookingDetailsForEmail = async () => null;
 
@@ -455,7 +487,7 @@ describe("final booking payments", () => {
     let confirmationSql;
     let confirmationParams;
     db.getConnection = async () => ({
-      beginTransaction: async () => {},
+      beginTransaction: async () => { },
       query: async (sql, params) => {
         if (sql.includes("FROM bookings") && sql.includes("FOR UPDATE")) {
           return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
@@ -473,9 +505,9 @@ describe("final booking payments", () => {
         }
         throw new Error(`Unexpected query: ${sql}`);
       },
-      commit: async () => {},
-      rollback: async () => {},
-      release: () => {},
+      commit: async () => { },
+      rollback: async () => { },
+      release: () => { },
     });
 
     const first = await bookingService.confirmPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
@@ -491,7 +523,7 @@ describe("final booking payments", () => {
   it("rejects a payment confirmation that would exceed the booking total", async () => {
     let updated = false;
     db.getConnection = async () => ({
-      beginTransaction: async () => {},
+      beginTransaction: async () => { },
       query: async (sql) => {
         if (sql.includes("FROM bookings") && sql.includes("FOR UPDATE")) {
           return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
@@ -503,9 +535,9 @@ describe("final booking payments", () => {
         if (sql.includes("UPDATE payments SET status = 'PAID'")) updated = true;
         return [{ affectedRows: 1 }, []];
       },
-      commit: async () => {},
-      rollback: async () => {},
-      release: () => {},
+      commit: async () => { },
+      rollback: async () => { },
+      release: () => { },
     });
 
     const result = await bookingService.confirmPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
@@ -516,11 +548,11 @@ describe("final booking payments", () => {
 
   it("rejects confirmation for a cancelled booking", async () => {
     db.getConnection = async () => ({
-      beginTransaction: async () => {},
+      beginTransaction: async () => { },
       query: async () => [[{ id: 5, total_price: 100, status: "cancelled" }], []],
-      commit: async () => {},
-      rollback: async () => {},
-      release: () => {},
+      commit: async () => { },
+      rollback: async () => { },
+      release: () => { },
     });
 
     const result = await bookingService.confirmPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
@@ -532,7 +564,7 @@ describe("final booking payments", () => {
     let status = "PENDING";
     let updateCount = 0;
     db.getConnection = async () => ({
-      beginTransaction: async () => {},
+      beginTransaction: async () => { },
       query: async (sql) => {
         if (sql.includes("FROM bookings") && sql.includes("FOR UPDATE")) {
           return [[{ id: 5, total_price: 100, status: "BOOKED" }], []];
@@ -547,9 +579,9 @@ describe("final booking payments", () => {
         }
         throw new Error(`Unexpected query: ${sql}`);
       },
-      commit: async () => {},
-      rollback: async () => {},
-      release: () => {},
+      commit: async () => { },
+      rollback: async () => { },
+      release: () => { },
     });
 
     const first = await bookingService.rejectPayment({ id: 5, paymentId: 9, user: { id: 7, role: "admin" } });
@@ -569,7 +601,7 @@ describe("final booking payments", () => {
     db.getConnection = async () => {
       let releaseTransaction;
       return {
-        beginTransaction: async () => {},
+        beginTransaction: async () => { },
         query: async (sql, params) => {
           if (sql.includes("FOR UPDATE")) {
             const previousTransaction = transactionQueue;
@@ -595,7 +627,7 @@ describe("final booking payments", () => {
         },
         commit: async () => releaseTransaction?.(),
         rollback: async () => releaseTransaction?.(),
-        release: () => {},
+        release: () => { },
       };
     };
     bookingRepository.getBookingDetailsForEmail = async () => null;

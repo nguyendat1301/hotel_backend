@@ -423,7 +423,7 @@ const updateBookingStatus = async ({ id, status, user }) => {
         bookingId: id,
         roomStatus: "occupied",
       });
-    } else if (requestedStatus === "checked_out" || requestedStatus === "cancelled") {
+    } else if (requestedStatus === "checked_out") {
       await roomRepository.updateRoomStatusByBookingId(connection, {
         bookingId: id,
         roomStatus: "available",
