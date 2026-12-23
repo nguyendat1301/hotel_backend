@@ -653,16 +653,24 @@ const cancelExpiredUnpaidBookings = async () => {
     connection = await db.getConnection();
     await connection.beginTransaction();
     const holdHours = Math.max(1, Number.parseInt(process.env.UNPAID_HOLD_HOURS, 10) || 24);
-    const bookings = await bookingRepository.getUnpaidBookingsForCancellation(connection, holdHours);
+    const pendingGraceHours = Math.max(1, Number.parseInt(process.env.PENDING_GRACE_HOURS, 10) || 48);
+    const bookings = await bookingRepository.getUnpaidBookingsForCancellation(
+      connection,
+      holdHours,
+      pendingGraceHours
+    );
     let cancelledCount = 0;
     for (const booking of bookings) {
-      if (await bookingRepository.cancelBooking(connection, booking.id)) cancelledCount += 1;
+      if (await bookingRepository.cancelBooking(connection, booking.id)) {
+        await paymentRepository.failPendingPaymentsByBookingId(connection, booking.id);
+        cancelledCount += 1;
+      }
     }
     await connection.commit();
     console.log(`[unpaid-booking-job] cancelled ${cancelledCount} booking(s)`);
     return { cancelledCount };
   } catch (error) {
-    await connection.rollback();
+    await connection?.rollback();
     throw error;
   } finally {
     connection?.release();

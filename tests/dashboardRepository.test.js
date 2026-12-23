@@ -67,7 +67,7 @@ describe("dashboard repository", () => {
     assert.match(query, /transaction_ref, confirmed_by/);
   });
 
-  it("selects only old BOOKED unpaid rows for cancellation and locks them", async () => {
+  it("selects only old BOOKED unpaid rows without recent PENDING payments for cancellation and locks them", async () => {
     let query;
     let params;
     const connection = {
@@ -77,13 +77,15 @@ describe("dashboard repository", () => {
         return [[{ id: 12 }], []];
       },
     };
-    const rows = await bookingRepository.getUnpaidBookingsForCancellation(connection, 24);
+    const rows = await bookingRepository.getUnpaidBookingsForCancellation(connection, 24, 48);
     assert.deepEqual(rows, [{ id: 12 }]);
     assert.match(query, /LOWER\(b\.status\) = 'booked'/);
-    assert.match(query, /DATE_SUB\(NOW\(\), INTERVAL \? HOUR\)/);
+    assert.match(query, /b\.created_at <= DATE_SUB\(NOW\(\), INTERVAL \? HOUR\)/);
     assert.match(query, /p\.status = 'PAID'/);
+    assert.match(query, /p\.status = 'PENDING'/);
+    assert.match(query, /p\.created_at > DATE_SUB\(NOW\(\), INTERVAL \? HOUR\)/);
     assert.match(query, /FOR UPDATE/);
-    assert.deepEqual(params, [24]);
+    assert.deepEqual(params, [24, 48]);
   });
 
   it("cancels only a still BOOKED row without changing room status", async () => {

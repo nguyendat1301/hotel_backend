@@ -75,7 +75,7 @@ const countUnpaidActiveBookingsForUser = async (connection, userId) => {
   return Number(row?.booking_count) || 0;
 };
 
-const getUnpaidBookingsForCancellation = async (connection, holdHours) => {
+const getUnpaidBookingsForCancellation = async (connection, holdHours, pendingGraceHours = 48) => {
   const [rows] = await connection.query(
     `SELECT b.id
      FROM bookings b
@@ -84,8 +84,14 @@ const getUnpaidBookingsForCancellation = async (connection, holdHours) => {
        AND NOT EXISTS (
          SELECT 1 FROM payments p WHERE p.booking_id = b.id AND p.status = 'PAID'
        )
+       AND NOT EXISTS (
+         SELECT 1 FROM payments p
+         WHERE p.booking_id = b.id
+           AND p.status = 'PENDING'
+           AND p.created_at > DATE_SUB(NOW(), INTERVAL ? HOUR)
+       )
      FOR UPDATE`,
-    [holdHours]
+    [holdHours, pendingGraceHours]
   );
   return rows;
 };

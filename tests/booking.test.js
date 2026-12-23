@@ -29,8 +29,10 @@ const originalFindCustomerIdByEmail = customerRepository.findCustomerIdByEmail;
 const originalCreateCustomerTransaction = customerRepository.createCustomerTransaction;
 const originalCreatePayment = paymentRepository.createPayment;
 const originalGetPaidAmountByBookingId = paymentRepository.getPaidAmountByBookingId;
+const originalFailPendingPaymentsByBookingId = paymentRepository.failPendingPaymentsByBookingId;
 const originalDepositPercent = process.env.DEPOSIT_PERCENT;
 const originalUnpaidHoldHours = process.env.UNPAID_HOLD_HOURS;
+const originalPendingGraceHours = process.env.PENDING_GRACE_HOURS;
 const originalMaxUnpaidBookings = process.env.MAX_UNPAID_BOOKINGS_PER_USER;
 const originalLockUserForUnpaidBookingLimit = bookingRepository.lockUserForUnpaidBookingLimit;
 const originalCountUnpaidActiveBookingsForUser = bookingRepository.countUnpaidActiveBookingsForUser;
@@ -57,6 +59,7 @@ afterEach(() => {
   customerRepository.createCustomerTransaction = originalCreateCustomerTransaction;
   paymentRepository.createPayment = originalCreatePayment;
   paymentRepository.getPaidAmountByBookingId = originalGetPaidAmountByBookingId;
+  paymentRepository.failPendingPaymentsByBookingId = originalFailPendingPaymentsByBookingId;
   bookingRepository.lockUserForUnpaidBookingLimit = originalLockUserForUnpaidBookingLimit;
   bookingRepository.countUnpaidActiveBookingsForUser = originalCountUnpaidActiveBookingsForUser;
   bookingRepository.getUnpaidBookingsForCancellation = originalGetUnpaidBookingsForCancellation;
@@ -67,6 +70,8 @@ afterEach(() => {
   else process.env.DEPOSIT_PERCENT = originalDepositPercent;
   if (originalUnpaidHoldHours === undefined) delete process.env.UNPAID_HOLD_HOURS;
   else process.env.UNPAID_HOLD_HOURS = originalUnpaidHoldHours;
+  if (originalPendingGraceHours === undefined) delete process.env.PENDING_GRACE_HOURS;
+  else process.env.PENDING_GRACE_HOURS = originalPendingGraceHours;
   if (originalMaxUnpaidBookings === undefined) delete process.env.MAX_UNPAID_BOOKINGS_PER_USER;
   else process.env.MAX_UNPAID_BOOKINGS_PER_USER = originalMaxUnpaidBookings;
 });
@@ -291,26 +296,51 @@ describe("booking payment status", () => {
     }), (error) => error.statusCode === 409 && /3 đơn chưa thanh toán/.test(error.message));
   });
 
-  it("cancels expired unpaid bookings in one locked job run and logs the count", async () => {
+  it("cancels expired unpaid bookings, fails their PENDING payments without touching rooms, and logs the count", async () => {
     process.env.UNPAID_HOLD_HOURS = "12";
+    process.env.PENDING_GRACE_HOURS = "36";
     const connection = {
       beginTransaction: async () => { }, commit: async () => { }, rollback: async () => { }, release: () => { },
     };
     db.getConnection = async () => connection;
     let holdHours;
-    const cancelledIds = [];
-    bookingRepository.getUnpaidBookingsForCancellation = async (_connection, hours) => {
+    let graceHours;
+    const steps = [];
+    let roomTouched = false;
+    bookingRepository.getUnpaidBookingsForCancellation = async (tx, hours, pendingHours) => {
+      assert.equal(tx, connection);
       holdHours = hours;
-      return [{ id: 4 }, { id: 9 }];
+      graceHours = pendingHours;
+      return [{ id: 4 }, { id: 9 }, { id: 15 }];
     };
-    bookingRepository.cancelBooking = async (_connection, id) => { cancelledIds.push(id); return true; };
+    bookingRepository.cancelBooking = async (tx, id) => {
+      assert.equal(tx, connection);
+      steps.push(["cancel", id]);
+      return id !== 15;
+    };
+    paymentRepository.failPendingPaymentsByBookingId = async (tx, id) => {
+      assert.equal(tx, connection);
+      steps.push(["failPending", id]);
+      return 1;
+    };
+    roomRepository.updateRoomStatusByBookingId = async () => {
+      roomTouched = true;
+    };
     const logs = [];
     console.log = (...args) => logs.push(args.join(" "));
 
     const result = await bookingService.cancelExpiredUnpaidBookings();
 
     assert.equal(holdHours, 12);
-    assert.deepEqual(cancelledIds, [4, 9]);
+    assert.equal(graceHours, 36);
+    assert.deepEqual(steps, [
+      ["cancel", 4],
+      ["failPending", 4],
+      ["cancel", 9],
+      ["failPending", 9],
+      ["cancel", 15],
+    ]);
+    assert.equal(roomTouched, false);
     assert.deepEqual(result, { cancelledCount: 2 });
     assert.match(logs[0], /cancelled 2 booking/);
   });
@@ -327,6 +357,16 @@ describe("booking payment status", () => {
     assert.deepEqual(secondResult, { skipped: true, cancelledCount: 0 });
     releaseSelection([]);
     assert.deepEqual(await firstRun, { cancelledCount: 0 });
+  });
+
+  it("preserves the original error when db.getConnection fails in cancelExpiredUnpaidBookings", async () => {
+    db.getConnection = async () => {
+      throw new Error("pool exhausted");
+    };
+    await assert.rejects(
+      () => bookingService.cancelExpiredUnpaidBookings(),
+      (err) => err.message === "pool exhausted"
+    );
   });
 });
 
