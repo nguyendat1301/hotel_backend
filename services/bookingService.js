@@ -438,12 +438,22 @@ const updateBookingStatus = async ({ id, status, user }) => {
       return { invalidTransition: true };
     }
 
+    if (requestedStatus === "cancelled" && !isAdmin) {
+      const paidAmount = await paymentRepository.getPaidAmountByBookingId(connection, id);
+      if (paidAmount > 0) {
+        await connection.rollback();
+        return { hasPaidPayment: true };
+      }
+    }
+
     await bookingRepository.updateBookingStatus(connection, {
       id,
       status: statusValues[requestedStatus],
     });
 
-    if (requestedStatus === "checked_in") {
+    if (requestedStatus === "cancelled") {
+      await paymentRepository.failPendingPaymentsByBookingId(connection, id);
+    } else if (requestedStatus === "checked_in") {
       await roomRepository.updateRoomStatusByBookingId(connection, {
         bookingId: id,
         roomStatus: "occupied",

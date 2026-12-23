@@ -431,6 +431,8 @@ describe("booking status updates", () => {
       calls.push(["booking", tx, update]);
     roomRepository.updateRoomStatusByBookingId = async (tx, update) =>
       calls.push(["room", tx, update]);
+    paymentRepository.getPaidAmountByBookingId = async () => 0;
+    paymentRepository.failPendingPaymentsByBookingId = async () => 0;
 
     const result = await bookingService.updateBookingStatus({
       id: 12,
@@ -531,6 +533,137 @@ describe("booking status updates", () => {
 
     assert.deepEqual(result, { forbidden: true });
     assert.deepEqual(calls, ["begin", "rollback", "release"]);
+  });
+
+  it("blocks a customer from self-cancelling a booking with PAID payments (returns 409 with reception notice)", async () => {
+    const calls = [];
+    let statusUpdated = false;
+    let pendingFailed = false;
+    let roomTouched = false;
+    const connection = {
+      beginTransaction: async () => calls.push("begin"),
+      commit: async () => calls.push("commit"),
+      rollback: async () => calls.push("rollback"),
+      release: () => calls.push("release"),
+    };
+    db.getConnection = async () => connection;
+    bookingRepository.getBookingForStatusUpdate = async () => ({
+      status: "BOOKED",
+      user_id: 42,
+    });
+    paymentRepository.getPaidAmountByBookingId = async (tx, id) => {
+      assert.equal(tx, connection);
+      assert.equal(id, 12);
+      return 50;
+    };
+    bookingRepository.updateBookingStatus = async () => { statusUpdated = true; };
+    paymentRepository.failPendingPaymentsByBookingId = async () => { pendingFailed = true; };
+    roomRepository.updateRoomStatusByBookingId = async () => { roomTouched = true; };
+
+    const serviceResult = await bookingService.updateBookingStatus({
+      id: 12,
+      status: "cancelled",
+      user: { id: 42, role: "user" },
+    });
+    assert.deepEqual(serviceResult, { hasPaidPayment: true });
+    assert.equal(statusUpdated, false);
+    assert.equal(pendingFailed, false);
+    assert.equal(roomTouched, false);
+    assert.deepEqual(calls, ["begin", "rollback", "release"]);
+
+    let statusCode = 200;
+    let body;
+    const res = {
+      status(code) { statusCode = code; return res; },
+      json(payload) { body = payload; return res; },
+    };
+    await bookingController.updateBookingStatus({
+      params: { id: 12 },
+      body: { status: "cancelled" },
+      user: { id: 42, role: "user" },
+    }, res);
+    assert.equal(statusCode, 409);
+    assert.match(body.message, /lễ tân/i);
+  });
+
+  it("blocks a customer from cancelling another user's booking", async () => {
+    const calls = [];
+    const connection = {
+      beginTransaction: async () => calls.push("begin"),
+      commit: async () => calls.push("commit"),
+      rollback: async () => calls.push("rollback"),
+      release: () => calls.push("release"),
+    };
+    db.getConnection = async () => connection;
+    bookingRepository.getBookingForStatusUpdate = async () => ({
+      status: "BOOKED",
+      user_id: 99,
+    });
+
+    const result = await bookingService.updateBookingStatus({
+      id: 12,
+      status: "cancelled",
+      user: { id: 42, role: "user" },
+    });
+    assert.deepEqual(result, { forbidden: true });
+    assert.deepEqual(calls, ["begin", "rollback", "release"]);
+  });
+
+  it("fails only PENDING payments (keeping PAID intact and leaving room.status untouched) when customer or admin cancels", async () => {
+    for (const actor of [
+      { label: "customer without PAID", user: { id: 42, role: "user" }, initialPaid: 0 },
+      { label: "admin with PAID deposit", user: { id: 1, role: "admin" }, initialPaid: 50 },
+    ]) {
+      const payments = [
+        ...(actor.initialPaid > 0 ? [{ id: 1, status: "PAID", amount: actor.initialPaid }] : []),
+        { id: 2, status: "PENDING", amount: 50 },
+      ];
+      let roomTouched = false;
+      const executedSql = [];
+      const connection = {
+        beginTransaction: async () => {},
+        commit: async () => {},
+        rollback: async () => {},
+        release: () => {},
+        query: async (sql, params) => {
+          executedSql.push({ sql, params });
+          if (sql.includes("SUM(amount)")) {
+            const paid = payments
+              .filter((p) => p.status === "PAID")
+              .reduce((sum, p) => sum + p.amount, 0);
+            return [[{ paid_amount: paid }], []];
+          }
+          if (sql.includes("UPDATE payments SET status = 'FAILED'")) {
+            assert.match(sql, /status = 'PENDING'/);
+            for (const p of payments) {
+              if (p.status === "PENDING") p.status = "FAILED";
+            }
+            return [{ affectedRows: 1 }, []];
+          }
+          return [[], []];
+        },
+      };
+      db.getConnection = async () => connection;
+      bookingRepository.getBookingForStatusUpdate = async () => ({
+        status: "BOOKED",
+        user_id: 42,
+      });
+      bookingRepository.updateBookingStatus = async () => {};
+      roomRepository.updateRoomStatusByBookingId = async () => { roomTouched = true; };
+
+      const result = await bookingService.updateBookingStatus({
+        id: 12,
+        status: "cancelled",
+        user: actor.user,
+      });
+
+      assert.deepEqual(result, {}, actor.label);
+      assert.equal(roomTouched, false, actor.label);
+      assert.equal(payments.find((p) => p.id === 2).status, "FAILED", actor.label);
+      if (actor.initialPaid > 0) {
+        assert.equal(payments.find((p) => p.id === 1).status, "PAID", actor.label);
+      }
+    }
   });
 });
 

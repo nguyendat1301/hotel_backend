@@ -143,6 +143,11 @@ exports.updateBookingStatus = async (req, res) => {
     if (result.invalidTransition) {
       return res.status(409).json({ message: "Không thể chuyển booking sang trạng thái này" });
     }
+    if (result.hasPaidPayment) {
+      return res.status(409).json({
+        message: "Đơn đặt phòng đã có khoản thanh toán được xác nhận. Vui lòng liên hệ lễ tân để được hỗ trợ hủy đơn.",
+      });
+    }
 
     res.json({ message: "Cập nhật thành công" });
 
