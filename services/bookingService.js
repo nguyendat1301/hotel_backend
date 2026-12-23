@@ -121,6 +121,11 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
   try {
     await connection.beginTransaction();
 
+    // Lock user row before locking room rows (same lock order as aiBookingDraftService.createDraft) to prevent deadlocks.
+    if (user?.id) {
+      await bookingRepository.lockUserForUnpaidBookingLimit(connection, user.id);
+    }
+
     // 3. Lock requested rooms and fetch official prices from DB with FOR UPDATE
     const dbRooms = await roomRepository.getRoomsWithDetailsByIds(connection, roomIds);
 
@@ -194,7 +199,6 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
 
     if (user?.id) {
       const maxUnpaidBookings = Math.max(1, Number.parseInt(process.env.MAX_UNPAID_BOOKINGS_PER_USER, 10) || 3);
-      await bookingRepository.lockUserForUnpaidBookingLimit(connection, user.id);
       const unpaidBookings = await bookingRepository.countUnpaidActiveBookingsForUser(connection, user.id);
       if (unpaidBookings >= maxUnpaidBookings) {
         throw httpError(

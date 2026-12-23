@@ -272,6 +272,48 @@ describe("booking payment status", () => {
     assert.deepEqual(unhandled, []);
   });
 
+  it("locks the user row before locking room rows in createBooking", async () => {
+    const order = [];
+    const connection = {
+      beginTransaction: async () => order.push("begin"),
+      commit: async () => order.push("commit"),
+      rollback: async () => order.push("rollback"),
+      release: () => order.push("release"),
+    };
+    db.getConnection = async () => connection;
+    bookingRepository.lockUserForUnpaidBookingLimit = async (tx, userId) => {
+      assert.equal(tx, connection);
+      assert.equal(userId, 8);
+      order.push("lockUser");
+    };
+    roomRepository.getRoomsWithDetailsByIds = async (tx, roomIds) => {
+      assert.equal(tx, connection);
+      assert.deepEqual(roomIds, [1]);
+      order.push("lockRooms");
+      return [{ id: 1, room_number: "A1", room_name: "Deluxe", price_per_night: 50, max_guests: 2 }];
+    };
+    bookingRepository.hasBookingConflict = async () => null;
+    bookingRepository.countUnpaidActiveBookingsForUser = async () => 0;
+    customerRepository.findCustomerIdByUserId = async () => 8;
+    bookingRepository.createBooking = async () => 30;
+    bookingRepository.createBookingDetails = async () => {};
+    paymentRepository.createPayment = async () => {};
+    paymentRepository.getPaidAmountByBookingId = async () => 0;
+
+    const checkInDate = addDays(getTodayDateOnly(), 1);
+    await bookingService.createBooking({
+      user: { id: 8, email: "" },
+      payload: {
+        check_in_date: checkInDate,
+        check_out_date: addDays(checkInDate, 1),
+        rooms: [{ roomId: 1 }],
+        payment_amount: 25,
+      },
+    });
+
+    assert.deepEqual(order.slice(0, 3), ["begin", "lockUser", "lockRooms"]);
+  });
+
   it("rejects creating a booking when the customer reached MAX_UNPAID_BOOKINGS_PER_USER", async () => {
     process.env.MAX_UNPAID_BOOKINGS_PER_USER = "3";
     const connection = {
@@ -829,6 +871,7 @@ describe("booking business and controller error mapping (item 10)", () => {
     await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 0 }] }, { id: 8 }, 400);
     await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 1 }, { roomId: 1 }] }, { id: 8 }, 400);
 
+    bookingRepository.lockUserForUnpaidBookingLimit = async () => { };
     // 404: room not found in DB
     roomRepository.getRoomsWithDetailsByIds = async () => [];
     await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 999 }], payment_amount: 50 }, { id: 8 }, 404);
@@ -960,6 +1003,7 @@ describe("booking business and controller error mapping (item 10)", () => {
     });
 
     try {
+      bookingRepository.lockUserForUnpaidBookingLimit = async () => { };
       // 1. Regular createBooking priceChanged error carries statusCode 409 + priceChanged + currentTotalPrice
       roomRepository.getRoomsWithDetailsByIds = async () => [{
         id: 1, room_number: "101", room_name: "Deluxe", price_per_night: 150, max_guests: 2, status: "available",
