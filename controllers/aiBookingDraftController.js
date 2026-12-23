@@ -1,9 +1,16 @@
 const service = require('../services/aiBookingDraftService');
 const { confirmBookingProposal } = require('../services/chatbotBookingService');
 
-const sendServiceError = (res, error) => res.status(error.statusCode || 500).json({
-    message: error.statusCode ? error.message : 'Không thể xử lý yêu cầu AI',
-});
+const sendServiceError = (res, error) => {
+    if (Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500) {
+        const body = { message: error.message };
+        if (error.code) body.code = error.code;
+        return res.status(error.statusCode).json(body);
+    }
+    return res.status(error?.statusCode || 500).json({
+        message: error?.statusCode ? error.message : 'Không thể xử lý yêu cầu AI',
+    });
+};
 
 const create = async (req, res) => {
     try {

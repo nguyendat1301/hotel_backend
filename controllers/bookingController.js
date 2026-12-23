@@ -9,7 +9,9 @@ const sendControllerError = (res, err, fallbackMessage = "Đã xảy ra lỗi h�
     });
   }
   if (Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 500) {
-    return res.status(err.statusCode).json({ message: err.message });
+    const body = { message: err.message };
+    if (err.code) body.code = err.code;
+    return res.status(err.statusCode).json(body);
   }
   console.error("[bookingController] Internal error:", err?.stack || err);
   return res.status(500).json({ message: fallbackMessage });

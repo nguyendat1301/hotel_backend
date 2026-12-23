@@ -1212,3 +1212,403 @@ describe("booking business and controller error mapping (item 10)", () => {
     }
   });
 });
+
+describe("new customer validation against real DB schema", () => {
+  const setupBookingMocks = () => {
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+    bookingRepository.lockUserForUnpaidBookingLimit = async () => {};
+    bookingRepository.countUnpaidActiveBookingsForUser = async () => 0;
+    roomRepository.getRoomsWithDetailsByIds = async () => [{
+      id: 1, room_number: "101", room_name: "Deluxe", price_per_night: 100, max_guests: 2, status: "available",
+    }];
+    bookingRepository.hasBookingConflict = async () => null;
+    bookingRepository.createBooking = async () => 55;
+    bookingRepository.createBookingDetails = async () => {};
+    paymentRepository.createPayment = async () => {};
+    paymentRepository.getPaidAmountByBookingId = async () => 0;
+    emailService.sendBookingConfirmation = async () => true;
+  };
+
+  it("allows an existing customer to book without re-entering phone or full_name", async () => {
+    setupBookingMocks();
+    let created = false;
+    customerRepository.findCustomerIdByUserId = async () => 15;
+    customerRepository.createCustomerTransaction = async () => { created = true; return 99; };
+    const checkIn = addDays(getTodayDateOnly(), 2);
+
+    const result = await bookingService.createBooking({
+      user: { id: 15, user_name: "", email: "" },
+      payload: {
+        check_in_date: checkIn,
+        check_out_date: addDays(checkIn, 1),
+        rooms: [{ roomId: 1 }],
+        payment_amount: 50,
+      },
+    });
+
+    assert.equal(result.bookingId, 55);
+    assert.equal(created, false);
+  });
+
+  it("creates a new customer when all fields satisfy real DB column limits", async () => {
+    setupBookingMocks();
+    customerRepository.findCustomerIdByUserId = async () => null;
+    let savedCustomer;
+    customerRepository.createCustomerTransaction = async (_tx, data) => {
+      savedCustomer = data;
+      return 88;
+    };
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const maxName = "A".repeat(150);
+    const maxPhone = "0".repeat(20);
+    const maxIdCard = "1".repeat(50);
+    const maxEmail = `${"e".repeat(138)}@example.com`; // 150 chars
+
+    const result = await bookingService.createBooking({
+      user: { id: 88, user_name: "Fallback", email: "fallback@example.com" },
+      payload: {
+        full_name: `  ${maxName}  `,
+        phone: ` ${maxPhone} `,
+        id_card: ` ${maxIdCard} `,
+        email: ` ${maxEmail} `,
+        check_in_date: checkIn,
+        check_out_date: addDays(checkIn, 1),
+        rooms: [{ roomId: 1 }],
+        payment_amount: 50,
+      },
+    });
+
+    assert.equal(result.bookingId, 55);
+    assert.deepEqual(savedCustomer, {
+      full_name: maxName,
+      phone: maxPhone,
+      email: maxEmail,
+      id_card: maxIdCard,
+      user_id: 88,
+    });
+  });
+
+  it("returns 400 with clear Vietnamese messages for invalid new customer fields in createBooking", async () => {
+    setupBookingMocks();
+    customerRepository.findCustomerIdByUserId = async () => null;
+    customerRepository.findCustomerIdByEmail = async () => null;
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const basePayload = {
+      full_name: "Nguyễn Văn A",
+      phone: "0901234567",
+      email: "guest@example.com",
+      id_card: "012345678901",
+      check_in_date: checkIn,
+      check_out_date: addDays(checkIn, 1),
+      rooms: [{ roomId: 1 }],
+      payment_amount: 50,
+    };
+
+    const cases = [
+      {
+        label: "missing full_name",
+        user: { id: 77, user_name: "   ", email: "a@b.c" },
+        payload: { ...basePayload, full_name: "   " },
+        pattern: /họ tên/i,
+      },
+      {
+        label: "full_name > 150",
+        user: { id: 77, user_name: "Fallback", email: "a@b.c" },
+        payload: { ...basePayload, full_name: "A".repeat(151) },
+        pattern: /150/,
+      },
+      {
+        label: "missing phone",
+        user: { id: 77, user_name: "Fallback", email: "a@b.c" },
+        payload: { ...basePayload, phone: "   " },
+        pattern: /số điện thoại/i,
+      },
+      {
+        label: "phone > 20",
+        user: { id: 77, user_name: "Fallback", email: "a@b.c" },
+        payload: { ...basePayload, phone: "0".repeat(21) },
+        pattern: /20/,
+      },
+      {
+        label: "id_card > 50",
+        user: { id: 77, user_name: "Fallback", email: "a@b.c" },
+        payload: { ...basePayload, id_card: "1".repeat(51) },
+        pattern: /50/,
+      },
+      {
+        label: "email > 150",
+        user: { id: 77, user_name: "Fallback", email: "a@b.c" },
+        payload: { ...basePayload, email: `${"e".repeat(139)}@example.com` },
+        pattern: /150/,
+      },
+      {
+        label: "guest missing email",
+        user: null,
+        payload: { ...basePayload, email: "   " },
+        pattern: /email/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      await assert.rejects(
+        () => bookingService.createBooking({ user: testCase.user, payload: testCase.payload }),
+        (err) => err.statusCode === 400 && testCase.pattern.test(err.message),
+        `Failed case: ${testCase.label}`
+      );
+    }
+  });
+
+  it("enforces new customer validation in chatbot confirmDraft and preserves existing customers", async () => {
+    const aiBookingDraftController = require("../controllers/aiBookingDraftController");
+    const aiBookingDraftRepository = require("../repositories/aiBookingDraftRepository");
+    const originals = {
+      getDraftForUpdate: aiBookingDraftRepository.getDraftForUpdate,
+      markConfirming: aiBookingDraftRepository.markConfirming,
+      getDraftById: aiBookingDraftRepository.getDraftById,
+      resetPending: aiBookingDraftRepository.resetPending,
+      markConfirmed: aiBookingDraftRepository.markConfirmed,
+    };
+
+    setupBookingMocks();
+    const checkIn = addDays(getTodayDateOnly(), 3);
+    const checkOut = addDays(checkIn, 1);
+
+    const createMockRes = () => {
+      const res = {
+        statusCode: 200,
+        body: undefined,
+        status(code) { res.statusCode = code; return res; },
+        json(payload) { res.body = payload; return res; },
+      };
+      return res;
+    };
+
+    try {
+      let draftStatus = "PENDING";
+      let resetCalls = 0;
+      let confirmedBookingId = null;
+      aiBookingDraftRepository.getDraftForUpdate = async () => ({
+        id: "draft-cust",
+        status: draftStatus,
+        booking_id: confirmedBookingId,
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        room_ids: [1],
+        guest_counts: { 1: 2 },
+        total_price: 100,
+        expires_at: new Date(Date.now() + 60000),
+      });
+      aiBookingDraftRepository.markConfirming = async () => { draftStatus = "CONFIRMING"; };
+      aiBookingDraftRepository.getDraftById = async () => ({
+        id: "draft-cust",
+        status: draftStatus,
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        room_ids: [1],
+        guest_counts: { 1: 2 },
+        total_price: 100,
+      });
+      aiBookingDraftRepository.resetPending = async () => {
+        draftStatus = "PENDING";
+        resetCalls += 1;
+      };
+      aiBookingDraftRepository.markConfirmed = async (_tx, { bookingId }) => {
+        draftStatus = "CONFIRMED";
+        confirmedBookingId = bookingId;
+      };
+
+      // 1. New customer without phone -> 400 and draft reset to PENDING
+      customerRepository.findCustomerIdByUserId = async () => null;
+      const missingPhoneRes = createMockRes();
+      await aiBookingDraftController.confirm({
+        params: { id: "draft-cust" },
+        user: { id: 90, user_name: "Khách Mới", email: "new@example.com" },
+        body: { payment_amount: 50 },
+      }, missingPhoneRes);
+      assert.equal(missingPhoneRes.statusCode, 400);
+      assert.match(missingPhoneRes.body.message, /số điện thoại/i);
+      assert.equal(resetCalls, 1);
+
+      // 2. New customer with phone > 20 chars -> 400 and draft reset to PENDING
+      const longPhoneRes = createMockRes();
+      await aiBookingDraftController.confirm({
+        params: { id: "draft-cust" },
+        user: { id: 90, user_name: "Khách Mới", email: "new@example.com" },
+        body: { payment_amount: 50, phone: "0".repeat(21) },
+      }, longPhoneRes);
+      assert.equal(longPhoneRes.statusCode, 400);
+      assert.match(longPhoneRes.body.message, /20/);
+      assert.equal(resetCalls, 2);
+
+      // 3. New customer with valid full_name, phone, email, id_card -> 200 and creates customer
+      let createdCustomerData;
+      customerRepository.createCustomerTransaction = async (_tx, data) => {
+        createdCustomerData = data;
+        return 90;
+      };
+      const validNewRes = createMockRes();
+      await aiBookingDraftController.confirm({
+        params: { id: "draft-cust" },
+        user: { id: 90, user_name: "Khách Mới", email: "new@example.com" },
+        body: {
+          payment_amount: 50,
+          full_name: "Nguyễn Chatbot",
+          phone: "0912345678",
+          email: "chatbot@example.com",
+          id_card: "001234567890",
+        },
+      }, validNewRes);
+      assert.equal(validNewRes.statusCode, 200);
+      assert.equal(validNewRes.body.bookingId, 55);
+      assert.deepEqual(createdCustomerData, {
+        full_name: "Nguyễn Chatbot",
+        phone: "0912345678",
+        email: "chatbot@example.com",
+        id_card: "001234567890",
+        user_id: 90,
+      });
+
+      // 4. Existing customer without phone -> 200 without creating a new customer
+      draftStatus = "PENDING";
+      confirmedBookingId = null;
+      let createdAgain = false;
+      customerRepository.findCustomerIdByUserId = async () => 15;
+      customerRepository.createCustomerTransaction = async () => { createdAgain = true; return 15; };
+      const existingCustomerRes = createMockRes();
+      await aiBookingDraftController.confirm({
+        params: { id: "draft-cust" },
+        user: { id: 15, user_name: "Khách Cũ", email: "old@example.com" },
+        body: { payment_amount: 50 },
+      }, existingCustomerRes);
+      assert.equal(existingCustomerRes.statusCode, 200);
+      assert.equal(existingCustomerRes.body.bookingId, 55);
+      assert.equal(createdAgain, false);
+    } finally {
+      Object.assign(aiBookingDraftRepository, originals);
+    }
+  });
+
+  it("returns CUSTOMER_INFO_REQUIRED / CUSTOMER_INFO_INVALID codes and validates phone format in both controllers", async () => {
+    const aiBookingDraftController = require("../controllers/aiBookingDraftController");
+    const aiBookingDraftRepository = require("../repositories/aiBookingDraftRepository");
+    const originals = {
+      getDraftForUpdate: aiBookingDraftRepository.getDraftForUpdate,
+      markConfirming: aiBookingDraftRepository.markConfirming,
+      getDraftById: aiBookingDraftRepository.getDraftById,
+      resetPending: aiBookingDraftRepository.resetPending,
+      markConfirmed: aiBookingDraftRepository.markConfirmed,
+    };
+
+    setupBookingMocks();
+    customerRepository.findCustomerIdByUserId = async () => null;
+    customerRepository.findCustomerIdByEmail = async () => null;
+    let savedPhone;
+    customerRepository.createCustomerTransaction = async (_tx, data) => {
+      savedPhone = data.phone;
+      return 91;
+    };
+
+    const checkIn = addDays(getTodayDateOnly(), 3);
+    const checkOut = addDays(checkIn, 1);
+    const createMockRes = () => {
+      const res = {
+        statusCode: 200,
+        body: undefined,
+        status(code) { res.statusCode = code; return res; },
+        json(payload) { res.body = payload; return res; },
+      };
+      return res;
+    };
+
+    const basePayload = {
+      full_name: "Nguyễn Văn B",
+      phone: "+84 (90) 123-45.67",
+      email: "b@example.com",
+      id_card: "001234567890",
+      check_in_date: checkIn,
+      check_out_date: checkOut,
+      rooms: [{ roomId: 1 }],
+      payment_amount: 50,
+    };
+
+    // Valid formatted phone with +, spaces, (), -, .
+    const validRes = createMockRes();
+    await bookingController.createBooking({
+      user: { id: 91, user_name: "Fallback", email: "b@example.com" },
+      body: { ...basePayload, phone: "  +84 (90) 123-45.67  " },
+    }, validRes);
+    assert.equal(validRes.statusCode, 200);
+    assert.equal(savedPhone, "+84 (90) 123-45.67");
+
+    // Regular controller 400 error codes
+    const controllerCases = [
+      { label: "whitespace phone", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, phone: "   " }, code: "CUSTOMER_INFO_REQUIRED" },
+      { label: "whitespace full_name", user: { id: 91, user_name: "   ", email: "a@b.c" }, body: { ...basePayload, full_name: "   " }, code: "CUSTOMER_INFO_REQUIRED" },
+      { label: "guest missing email", user: null, body: { ...basePayload, email: "   " }, code: "CUSTOMER_INFO_REQUIRED" },
+      { label: "phone too short (7)", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, phone: "0912345" }, code: "CUSTOMER_INFO_INVALID" },
+      { label: "phone invalid chars", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, phone: "09123456ab" }, code: "CUSTOMER_INFO_INVALID" },
+      { label: "phone punctuation only", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, phone: "--------" }, code: "CUSTOMER_INFO_INVALID" },
+      { label: "phone > 20", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, phone: "0".repeat(21) }, code: "CUSTOMER_INFO_INVALID" },
+      { label: "full_name > 150", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, full_name: "A".repeat(151) }, code: "CUSTOMER_INFO_INVALID" },
+      { label: "id_card > 50", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, id_card: "1".repeat(51) }, code: "CUSTOMER_INFO_INVALID" },
+      { label: "email > 150", user: { id: 91, user_name: "A", email: "a@b.c" }, body: { ...basePayload, email: `${"e".repeat(139)}@example.com` }, code: "CUSTOMER_INFO_INVALID" },
+    ];
+
+    for (const testCase of controllerCases) {
+      const res = createMockRes();
+      await bookingController.createBooking({ user: testCase.user, body: testCase.body }, res);
+      assert.equal(res.statusCode, 400, testCase.label);
+      assert.equal(res.body.code, testCase.code, testCase.label);
+    }
+
+    // AI draft controller 400 error codes
+    try {
+      aiBookingDraftRepository.getDraftForUpdate = async () => ({
+        id: "draft-code",
+        status: "PENDING",
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        room_ids: [1],
+        guest_counts: { 1: 2 },
+        total_price: 100,
+        expires_at: new Date(Date.now() + 60000),
+      });
+      aiBookingDraftRepository.markConfirming = async () => {};
+      aiBookingDraftRepository.getDraftById = async () => ({
+        id: "draft-code",
+        status: "CONFIRMING",
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        room_ids: [1],
+        guest_counts: { 1: 2 },
+        total_price: 100,
+      });
+      aiBookingDraftRepository.resetPending = async () => {};
+
+      const missingRes = createMockRes();
+      await aiBookingDraftController.confirm({
+        params: { id: "draft-code" },
+        user: { id: 91, user_name: "Khách Mới", email: "b@example.com" },
+        body: { payment_amount: 50, phone: "   " },
+      }, missingRes);
+      assert.equal(missingRes.statusCode, 400);
+      assert.equal(missingRes.body.code, "CUSTOMER_INFO_REQUIRED");
+
+      const invalidPhoneRes = createMockRes();
+      await aiBookingDraftController.confirm({
+        params: { id: "draft-code" },
+        user: { id: 91, user_name: "Khách Mới", email: "b@example.com" },
+        body: { payment_amount: 50, phone: "abc12345" },
+      }, invalidPhoneRes);
+      assert.equal(invalidPhoneRes.statusCode, 400);
+      assert.equal(invalidPhoneRes.body.code, "CUSTOMER_INFO_INVALID");
+    } finally {
+      Object.assign(aiBookingDraftRepository, originals);
+    }
+  });
+});

@@ -21,37 +21,96 @@ const derivePaymentStatus = (totalPrice, paidAmount) => {
 const httpError = (message, statusCode, extra = {}) =>
   Object.assign(new Error(message), { statusCode, ...extra });
 
+const CUSTOMER_FIELD_LIMITS = {
+  full_name: 150,
+  phone: 20,
+  id_card: 50,
+  email: 150,
+};
+
+const PHONE_FORMAT_REGEX = /^(?=.*\d)[0-9+\s().-]{8,20}$/;
+
+const toTrimmedString = (value) => (value === undefined || value === null ? "" : String(value).trim());
+
+const validateNewCustomerInput = ({ fullName, phone, email, idCard, requireEmail = false }) => {
+  if (!fullName) {
+    throw httpError("Vui lòng cung cấp họ tên khách hàng", 400, { code: "CUSTOMER_INFO_REQUIRED" });
+  }
+  if (fullName.length > CUSTOMER_FIELD_LIMITS.full_name) {
+    throw httpError(
+      `Họ tên khách hàng không được vượt quá ${CUSTOMER_FIELD_LIMITS.full_name} ký tự`,
+      400,
+      { code: "CUSTOMER_INFO_INVALID" }
+    );
+  }
+  if (!phone) {
+    throw httpError("Vui lòng cung cấp số điện thoại khách hàng", 400, { code: "CUSTOMER_INFO_REQUIRED" });
+  }
+  if (phone.length > CUSTOMER_FIELD_LIMITS.phone) {
+    throw httpError(
+      `Số điện thoại không được vượt quá ${CUSTOMER_FIELD_LIMITS.phone} ký tự`,
+      400,
+      { code: "CUSTOMER_INFO_INVALID" }
+    );
+  }
+  if (!PHONE_FORMAT_REGEX.test(phone)) {
+    throw httpError(
+      "Số điện thoại không hợp lệ (chỉ gồm chữ số, +, khoảng trắng, dấu -, ., (, ) và dài từ 8 đến 20 ký tự)",
+      400,
+      { code: "CUSTOMER_INFO_INVALID" }
+    );
+  }
+  if (requireEmail && !email) {
+    throw httpError("Vui lòng cung cấp email khách hàng", 400, { code: "CUSTOMER_INFO_REQUIRED" });
+  }
+  if (email.length > CUSTOMER_FIELD_LIMITS.email) {
+    throw httpError(
+      `Email không được vượt quá ${CUSTOMER_FIELD_LIMITS.email} ký tự`,
+      400,
+      { code: "CUSTOMER_INFO_INVALID" }
+    );
+  }
+  if (idCard.length > CUSTOMER_FIELD_LIMITS.id_card) {
+    throw httpError(
+      `Số CCCD/Passport không được vượt quá ${CUSTOMER_FIELD_LIMITS.id_card} ký tự`,
+      400,
+      { code: "CUSTOMER_INFO_INVALID" }
+    );
+  }
+};
+
 const ensureCustomer = async (connection, bookingPayload, user) => {
   if (user && user.id) {
     const byUserId = await customerRepository.findCustomerIdByUserId(connection, user.id);
     if (byUserId) return byUserId;
-    const fullName = String(bookingPayload.full_name || user.user_name || "").trim();
-    if (!fullName) {
-      throw httpError("Vui lòng cung cấp họ tên khách hàng", 400);
-    }
+    const fullName = toTrimmedString(bookingPayload.full_name || user.user_name);
+    const phone = toTrimmedString(bookingPayload.phone);
+    const email = toTrimmedString(bookingPayload.email || user.email);
+    const idCard = toTrimmedString(bookingPayload.id_card);
+    validateNewCustomerInput({ fullName, phone, email, idCard, requireEmail: false });
     return customerRepository.createCustomerTransaction(connection, {
       full_name: fullName,
-      phone: bookingPayload.phone || "",
-      email: bookingPayload.email || user.email,
-      id_card: bookingPayload.id_card || "",
+      phone,
+      email,
+      id_card: idCard,
       user_id: user.id,
     });
   }
 
-  const email = typeof bookingPayload.email === "string" ? bookingPayload.email.trim() : "";
+  const email = toTrimmedString(bookingPayload.email);
   if (email) {
     const byEmail = await customerRepository.findCustomerIdByEmail(connection, email);
     if (byEmail) return byEmail;
   }
-  const fullName = typeof bookingPayload.full_name === "string" ? bookingPayload.full_name.trim() : "";
-  if (!fullName || !email) {
-    throw httpError("Vui lòng cung cấp đầy đủ họ tên và email khách hàng", 400);
-  }
+  const fullName = toTrimmedString(bookingPayload.full_name);
+  const phone = toTrimmedString(bookingPayload.phone);
+  const idCard = toTrimmedString(bookingPayload.id_card);
+  validateNewCustomerInput({ fullName, phone, email, idCard, requireEmail: true });
   return customerRepository.createCustomerTransaction(connection, {
     full_name: fullName,
-    phone: bookingPayload.phone || "",
+    phone,
     email,
-    id_card: bookingPayload.id_card || "",
+    id_card: idCard,
   });
 };
 
