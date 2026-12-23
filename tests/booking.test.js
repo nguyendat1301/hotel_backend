@@ -25,6 +25,8 @@ const originalGetRoomsWithDetailsByIds = roomRepository.getRoomsWithDetailsByIds
 const originalGetBookingDetailsForEmail = bookingRepository.getBookingDetailsForEmail;
 const originalGetBookingTotalById = bookingRepository.getBookingTotalById;
 const originalFindCustomerIdByUserId = customerRepository.findCustomerIdByUserId;
+const originalFindCustomerIdByEmail = customerRepository.findCustomerIdByEmail;
+const originalCreateCustomerTransaction = customerRepository.createCustomerTransaction;
 const originalCreatePayment = paymentRepository.createPayment;
 const originalGetPaidAmountByBookingId = paymentRepository.getPaidAmountByBookingId;
 const originalDepositPercent = process.env.DEPOSIT_PERCENT;
@@ -51,6 +53,8 @@ afterEach(() => {
   bookingRepository.getBookingDetailsForEmail = originalGetBookingDetailsForEmail;
   bookingRepository.getBookingTotalById = originalGetBookingTotalById;
   customerRepository.findCustomerIdByUserId = originalFindCustomerIdByUserId;
+  customerRepository.findCustomerIdByEmail = originalFindCustomerIdByEmail;
+  customerRepository.createCustomerTransaction = originalCreateCustomerTransaction;
   paymentRepository.createPayment = originalCreatePayment;
   paymentRepository.getPaidAmountByBookingId = originalGetPaidAmountByBookingId;
   bookingRepository.lockUserForUnpaidBookingLimit = originalLockUserForUnpaidBookingLimit;
@@ -734,5 +738,260 @@ describe("AI booking draft state", () => {
     const expiresAt = new Date(Date.now() - 1000);
     const isExpired = expiresAt.getTime() < Date.now();
     assert.equal(isExpired, true);
+  });
+});
+
+describe("booking business and controller error mapping (item 10)", () => {
+  const createMockRes = () => {
+    const res = {
+      statusCode: 200,
+      body: undefined,
+      status(code) {
+        res.statusCode = code;
+        return res;
+      },
+      json(payload) {
+        res.body = payload;
+        return res;
+      },
+    };
+    return res;
+  };
+
+  it("maps createBooking validation, not-found, and conflict errors to 400/404/409", async () => {
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const pastDate = addDays(getTodayDateOnly(), -1);
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+
+    const expectControllerStatus = async (payload, user, expectedStatus) => {
+      const res = createMockRes();
+      await bookingController.createBooking({ body: payload, user }, res);
+      assert.equal(res.statusCode, expectedStatus, `Expected ${expectedStatus} for ${JSON.stringify(payload)}, got ${res.statusCode}: ${JSON.stringify(res.body)}`);
+      assert.equal(typeof res.body?.message, "string");
+      return res.body;
+    };
+
+    // 400: missing / invalid / past / inverted dates
+    await expectControllerStatus({}, { id: 8 }, 400);
+    await expectControllerStatus({ check_in_date: "invalid", check_out_date: checkOut, rooms: [{ roomId: 1 }] }, { id: 8 }, 400);
+    await expectControllerStatus({ check_in_date: pastDate, check_out_date: checkOut, rooms: [{ roomId: 1 }] }, { id: 8 }, 400);
+    await expectControllerStatus({ check_in_date: checkOut, check_out_date: checkIn, rooms: [{ roomId: 1 }] }, { id: 8 }, 400);
+
+    // 400: missing rooms, non-positive/non-integer roomId, duplicate rooms
+    await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [] }, { id: 8 }, 400);
+    await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: "abc" }] }, { id: 8 }, 400);
+    await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 0 }] }, { id: 8 }, 400);
+    await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 1 }, { roomId: 1 }] }, { id: 8 }, 400);
+
+    // 404: room not found in DB
+    roomRepository.getRoomsWithDetailsByIds = async () => [];
+    await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 999 }], payment_amount: 50 }, { id: 8 }, 404);
+
+    // 409: maintenance room
+    roomRepository.getRoomsWithDetailsByIds = async () => [{
+      id: 1, room_number: "101", room_name: "Deluxe", price_per_night: 50, max_guests: 2, status: "maintenance",
+    }];
+    await expectControllerStatus({ check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 1 }], payment_amount: 50 }, { id: 8 }, 409);
+
+    // 400: guest count exceeds max_guests
+    roomRepository.getRoomsWithDetailsByIds = async () => [{
+      id: 1, room_number: "101", room_name: "Deluxe", price_per_night: 50, max_guests: 2, status: "available",
+    }];
+    await expectControllerStatus({
+      check_in_date: checkIn,
+      check_out_date: checkOut,
+      rooms: [{ roomId: 1, guestCount: 4 }],
+      payment_amount: 50,
+    }, { id: 8 }, 400);
+
+    // 409: room conflict
+    bookingRepository.hasBookingConflict = async () => ({ room_id: 1, room_number: "101" });
+    await expectControllerStatus({
+      check_in_date: checkIn,
+      check_out_date: checkOut,
+      rooms: [{ roomId: 1, guestCount: 2 }],
+      payment_amount: 50,
+    }, { id: 8 }, 409);
+
+    // 400: unauthenticated guest missing required customer fields (full_name / email)
+    bookingRepository.hasBookingConflict = async () => null;
+    customerRepository.findCustomerIdByEmail = async () => null;
+    await expectControllerStatus({
+      check_in_date: checkIn,
+      check_out_date: checkOut,
+      rooms: [{ roomId: 1, guestCount: 2 }],
+      payment_amount: 50,
+      full_name: "",
+      email: "",
+    }, null, 400);
+  });
+
+  it("hides internal error messages behind 500 and logs stack across bookingController handlers", async () => {
+    db.getConnection = async () => {
+      throw new Error("ER_ACCESS_DENIED_ERROR: secret db host 10.0.0.5");
+    };
+    const originalGetAvailableRooms = bookingService.getAvailableRooms;
+    const originalGetBookingsService = bookingService.getBookings;
+    const originalUpdateStatusService = bookingService.updateBookingStatus;
+    const originalPayFullService = bookingService.payFullRemaining;
+    const originalConfirmPaymentService = bookingService.confirmPayment;
+    const originalRejectPaymentService = bookingService.rejectPayment;
+    const originalDashboardService = bookingService.getDashboardReport;
+    const originalDeleteService = bookingService.deleteBooking;
+
+    const internalLeak = () => {
+      throw new Error("SQLSTATE[HY000]: internal table schema details");
+    };
+    bookingService.getAvailableRooms = async () => internalLeak();
+    bookingService.getBookings = async () => internalLeak();
+    bookingService.updateBookingStatus = async () => internalLeak();
+    bookingService.payFullRemaining = async () => internalLeak();
+    bookingService.confirmPayment = async () => internalLeak();
+    bookingService.rejectPayment = async () => internalLeak();
+    bookingService.getDashboardReport = async () => internalLeak();
+    bookingService.deleteBooking = async () => internalLeak();
+
+    const checkIn = addDays(getTodayDateOnly(), 2);
+    const checkOut = addDays(checkIn, 2);
+    const loggedErrors = [];
+    const originalConsoleError = console.error;
+    console.error = (...args) => loggedErrors.push(args.join(" "));
+
+    try {
+      const invocations = [
+        (res) => bookingController.createBooking({
+          body: { check_in_date: checkIn, check_out_date: checkOut, rooms: [{ roomId: 1 }], payment_amount: 50 },
+          user: { id: 8 },
+        }, res),
+        (res) => bookingController.getAvailableRooms({ query: { check_in: checkIn, check_out: checkOut } }, res),
+        (res) => bookingController.getBookings({ query: {}, user: { role: "admin" } }, res),
+        (res) => bookingController.getMyBookings({ query: {}, user: { id: 8, role: "user" } }, res),
+        (res) => bookingController.updateBookingStatus({ params: { id: "5" }, body: { status: "cancelled" }, user: { id: 8 } }, res),
+        (res) => bookingController.payFullRemaining({ params: { id: "5" }, body: { payment_method: "cash" }, user: { id: 1, role: "admin" } }, res),
+        (res) => bookingController.confirmPayment({ params: { id: "5", paymentId: "9" }, user: { id: 1, role: "admin" } }, res),
+        (res) => bookingController.rejectPayment({ params: { id: "5", paymentId: "9" }, user: { id: 1, role: "admin" } }, res),
+        (res) => bookingController.getDashboardReport({ query: {} }, res),
+        (res) => bookingController.deleteBooking({ params: { id: "5" } }, res),
+      ];
+
+      for (const invoke of invocations) {
+        const res = createMockRes();
+        await invoke(res);
+        assert.equal(res.statusCode, 500);
+        assert.doesNotMatch(res.body.message, /ER_ACCESS_DENIED|SQLSTATE|10\.0\.0\.5|internal table/);
+      }
+      assert.equal(loggedErrors.length, invocations.length);
+      assert.ok(loggedErrors.every((entry) => /ER_ACCESS_DENIED|SQLSTATE/.test(entry)));
+    } finally {
+      console.error = originalConsoleError;
+      bookingService.getAvailableRooms = originalGetAvailableRooms;
+      bookingService.getBookings = originalGetBookingsService;
+      bookingService.updateBookingStatus = originalUpdateStatusService;
+      bookingService.payFullRemaining = originalPayFullService;
+      bookingService.confirmPayment = originalConfirmPaymentService;
+      bookingService.rejectPayment = originalRejectPaymentService;
+      bookingService.getDashboardReport = originalDashboardService;
+      bookingService.deleteBooking = originalDeleteService;
+    }
+  });
+
+  it("preserves priceChanged flag and payload in both regular createBooking and AI draft confirmation flows", async () => {
+    const aiBookingDraftService = require("../services/aiBookingDraftService");
+    const aiBookingDraftController = require("../controllers/aiBookingDraftController");
+    const aiBookingDraftRepository = require("../repositories/aiBookingDraftRepository");
+    const originalGetDraftForUpdate = aiBookingDraftRepository.getDraftForUpdate;
+    const originalMarkConfirming = aiBookingDraftRepository.markConfirming;
+    const originalGetDraftById = aiBookingDraftRepository.getDraftById;
+    const originalResetPending = aiBookingDraftRepository.resetPending;
+
+    const checkIn = addDays(getTodayDateOnly(), 3);
+    const checkOut = addDays(checkIn, 2);
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      release: () => {},
+    });
+
+    try {
+      // 1. Regular createBooking priceChanged error carries statusCode 409 + priceChanged + currentTotalPrice
+      roomRepository.getRoomsWithDetailsByIds = async () => [{
+        id: 1, room_number: "101", room_name: "Deluxe", price_per_night: 150, max_guests: 2, status: "available",
+      }];
+      bookingRepository.hasBookingConflict = async () => null;
+      await assert.rejects(
+        () => bookingService.createBooking({
+          user: { id: 8 },
+          expectedTotalPrice: 200,
+          payload: {
+            check_in_date: checkIn,
+            check_out_date: checkOut,
+            rooms: [{ roomId: 1 }],
+            payment_amount: 150,
+          },
+        }),
+        (err) => err.statusCode === 409 && err.priceChanged === true && err.currentTotalPrice === 300
+      );
+
+      // 2. Chatbot / AI draft confirmation catches priceChanged from createBooking and returns 409 priceChanged payload
+      let lookupCall = 0;
+      roomRepository.getRoomsWithDetailsByIds = async () => {
+        lookupCall += 1;
+        // First check in confirmDraft sees old price (100 * 2 = 200); second check inside createBooking sees new price (150 * 2 = 300)
+        return [{
+          id: 1,
+          room_number: "101",
+          room_name: "Deluxe",
+          price_per_night: lookupCall === 1 ? 100 : 150,
+          max_guests: 2,
+          status: "available",
+        }];
+      };
+      aiBookingDraftRepository.getDraftForUpdate = async () => ({
+        id: "draft-price",
+        status: "PENDING",
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        room_ids: [1],
+        guest_counts: { 1: 2 },
+        total_price: 200,
+        expires_at: new Date(Date.now() + 60000),
+      });
+      aiBookingDraftRepository.markConfirming = async () => {};
+      aiBookingDraftRepository.getDraftById = async () => ({
+        id: "draft-price",
+        status: "CONFIRMING",
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        room_ids: [1],
+        guest_counts: { 1: 2 },
+        total_price: 200,
+      });
+      let resetArgs;
+      aiBookingDraftRepository.resetPending = async (args) => { resetArgs = args; };
+
+      const res = createMockRes();
+      await aiBookingDraftController.confirm({
+        params: { id: "draft-price" },
+        user: { id: 8 },
+        body: { payment_amount: 100 },
+      }, res);
+
+      assert.equal(res.statusCode, 409);
+      assert.equal(res.body.priceChanged, true);
+      assert.equal(res.body.total_price, 300);
+      assert.deepEqual(resetArgs, { id: "draft-price", totalPrice: 300 });
+    } finally {
+      aiBookingDraftRepository.getDraftForUpdate = originalGetDraftForUpdate;
+      aiBookingDraftRepository.markConfirming = originalMarkConfirming;
+      aiBookingDraftRepository.getDraftById = originalGetDraftById;
+      aiBookingDraftRepository.resetPending = originalResetPending;
+    }
   });
 });

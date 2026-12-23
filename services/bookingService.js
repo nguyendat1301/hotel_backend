@@ -18,12 +18,19 @@ const derivePaymentStatus = (totalPrice, paidAmount) => {
   return paid >= total ? "PAID" : "PARTIAL_PAID";
 };
 
+const httpError = (message, statusCode, extra = {}) =>
+  Object.assign(new Error(message), { statusCode, ...extra });
+
 const ensureCustomer = async (connection, bookingPayload, user) => {
   if (user && user.id) {
     const byUserId = await customerRepository.findCustomerIdByUserId(connection, user.id);
     if (byUserId) return byUserId;
+    const fullName = String(bookingPayload.full_name || user.user_name || "").trim();
+    if (!fullName) {
+      throw httpError("Vui lòng cung cấp họ tên khách hàng", 400);
+    }
     return customerRepository.createCustomerTransaction(connection, {
-      full_name: bookingPayload.full_name || user.user_name,
+      full_name: fullName,
       phone: bookingPayload.phone || "",
       email: bookingPayload.email || user.email,
       id_card: bookingPayload.id_card || "",
@@ -31,13 +38,20 @@ const ensureCustomer = async (connection, bookingPayload, user) => {
     });
   }
 
-  const byEmail = await customerRepository.findCustomerIdByEmail(connection, bookingPayload.email);
-  if (byEmail) return byEmail;
+  const email = typeof bookingPayload.email === "string" ? bookingPayload.email.trim() : "";
+  if (email) {
+    const byEmail = await customerRepository.findCustomerIdByEmail(connection, email);
+    if (byEmail) return byEmail;
+  }
+  const fullName = typeof bookingPayload.full_name === "string" ? bookingPayload.full_name.trim() : "";
+  if (!fullName || !email) {
+    throw httpError("Vui lòng cung cấp đầy đủ họ tên và email khách hàng", 400);
+  }
   return customerRepository.createCustomerTransaction(connection, {
-    full_name: bookingPayload.full_name,
-    phone: bookingPayload.phone,
-    email: bookingPayload.email,
-    id_card: bookingPayload.id_card,
+    full_name: fullName,
+    phone: bookingPayload.phone || "",
+    email,
+    id_card: bookingPayload.id_card || "",
   });
 };
 
@@ -55,18 +69,18 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
   const checkOutDate = payload.check_out_date || payload.checkOutDate;
 
   if (!checkInDate || !checkOutDate) {
-    throw new Error("Vui lòng cung cấp ngày nhận phòng và ngày trả phòng hợp lệ");
+    throw httpError("Vui lòng cung cấp ngày nhận phòng và ngày trả phòng hợp lệ", 400);
   }
 
   if (!isValidDateOnly(checkInDate) || !isValidDateOnly(checkOutDate)) {
-    throw new Error("Định dạng ngày nhận/trả phòng không hợp lệ");
+    throw httpError("Định dạng ngày nhận/trả phòng không hợp lệ", 400);
   }
 
   if (checkInDate < getTodayDateOnly()) {
-    throw new Error("Ngày nhận phòng không thể ở trong quá khứ");
+    throw httpError("Ngày nhận phòng không thể ở trong quá khứ", 400);
   }
   else if (checkInDate >= checkOutDate) {
-    throw new Error("Ngày nhận phòng phải trước ngày trả phòng");
+    throw httpError("Ngày nhận phòng phải trước ngày trả phòng", 400);
   }
 
   const nights = calculateNights(checkInDate, checkOutDate);
@@ -75,27 +89,32 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
   let requestedRooms = [];
   if (Array.isArray(payload.rooms) && payload.rooms.length > 0) {
     requestedRooms = payload.rooms.map((r) => ({
-      roomId: Number(r.roomId || r.room_id || r.id),
-      guestCount: Math.max(1, Number(r.guestCount || r.guest_count || 1)),
+      roomId: Number(r?.roomId ?? r?.room_id ?? r?.id),
+      guestCount: Math.max(1, Number(r?.guestCount ?? r?.guest_count ?? 1) || 1),
     }));
-  } else if (payload.room_id || payload.roomId) {
+  } else if (payload.room_id !== undefined && payload.room_id !== null && payload.room_id !== ""
+    || payload.roomId !== undefined && payload.roomId !== null && payload.roomId !== "") {
     requestedRooms = [
       {
-        roomId: Number(payload.room_id || payload.roomId),
-        guestCount: Math.max(1, Number(payload.guest_count || payload.guestCount || 1)),
+        roomId: Number(payload.room_id ?? payload.roomId),
+        guestCount: Math.max(1, Number(payload.guest_count ?? payload.guestCount ?? 1) || 1),
       },
     ];
   }
 
   if (requestedRooms.length === 0) {
-    throw new Error("Vui lòng chọn ít nhất một phòng");
+    throw httpError("Vui lòng chọn ít nhất một phòng", 400);
+  }
+
+  if (requestedRooms.some((r) => !Number.isInteger(r.roomId) || r.roomId < 1)) {
+    throw httpError("Mã phòng không hợp lệ", 400);
   }
 
   // Validate duplicate rooms
   const roomIds = requestedRooms.map((r) => r.roomId);
   const uniqueIds = new Set(roomIds);
   if (uniqueIds.size !== roomIds.length) {
-    throw new Error("Không thể đặt cùng một phòng nhiều lần trong một đơn hàng");
+    throw httpError("Không thể đặt cùng một phòng nhiều lần trong một đơn hàng", 400);
   }
 
   const connection = await db.getConnection();
@@ -106,13 +125,13 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
     const dbRooms = await roomRepository.getRoomsWithDetailsByIds(connection, roomIds);
 
     if (dbRooms.length !== roomIds.length) {
-      throw new Error("Một hoặc nhiều phòng được chọn không tồn tại trong hệ thống");
+      throw httpError("Một hoặc nhiều phòng được chọn không tồn tại trong hệ thống", 404);
     }
 
     const dbRoomMap = new Map();
     for (const r of dbRooms) {
       if (r.status && r.status.toLowerCase() === "maintenance") {
-        throw new Error(`Phòng ${r.room_number} hiện đang được bảo trì, không thể đặt`);
+        throw httpError(`Phòng ${r.room_number} hiện đang được bảo trì, không thể đặt`, 409);
       }
       dbRoomMap.set(r.id, r);
     }
@@ -125,8 +144,9 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
       const roomInfo = dbRoomMap.get(reqRoom.roomId);
       const maxGuests = roomInfo.max_guests || 2;
       if (reqRoom.guestCount > maxGuests) {
-        throw new Error(
-          `Phòng ${roomInfo.room_number} (${roomInfo.room_name}) chỉ chứa tối đa ${maxGuests} khách (bạn đã chọn ${reqRoom.guestCount} khách)`
+        throw httpError(
+          `Phòng ${roomInfo.room_number} (${roomInfo.room_name}) chỉ chứa tối đa ${maxGuests} khách (bạn đã chọn ${reqRoom.guestCount} khách)`,
+          400
         );
       }
 
@@ -156,8 +176,9 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
     });
 
     if (conflict) {
-      throw new Error(
-        `Phòng ${conflict.room_number || conflict.room_id} đã được đặt trong khoảng thời gian này`
+      throw httpError(
+        `Phòng ${conflict.room_number || conflict.room_id} đã được đặt trong khoảng thời gian này`,
+        409
       );
     }
 
@@ -165,7 +186,7 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
       expectedTotalPrice !== undefined
       && Number(expectedTotalPrice) !== Number(calculatedTotalPrice)
     ) {
-      throw Object.assign(new Error("Giá phòng đã thay đổi"), {
+      throw httpError("Giá phòng đã thay đổi", 409, {
         priceChanged: true,
         currentTotalPrice: calculatedTotalPrice,
       });
@@ -176,25 +197,25 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
       await bookingRepository.lockUserForUnpaidBookingLimit(connection, user.id);
       const unpaidBookings = await bookingRepository.countUnpaidActiveBookingsForUser(connection, user.id);
       if (unpaidBookings >= maxUnpaidBookings) {
-        throw Object.assign(
-          new Error(`Bạn đã có ${maxUnpaidBookings} đơn chưa thanh toán đang hoạt động. Hãy thanh toán hoặc chờ đơn hết hạn trước khi đặt thêm.`),
-          { statusCode: 409 }
+        throw httpError(
+          `Bạn đã có ${maxUnpaidBookings} đơn chưa thanh toán đang hoạt động. Hãy thanh toán hoặc chờ đơn hết hạn trước khi đặt thêm.`,
+          409
         );
       }
     }
 
     const acceptedPaymentAmount = resolvePaymentAmount(payload.payment_amount, paymentAmounts);
     if (acceptedPaymentAmount === null) {
-      throw Object.assign(
-        new Error("Số tiền thanh toán phải bằng đúng tiền cọc hoặc tổng tiền booking"),
-        { statusCode: 400 }
+      throw httpError(
+        "Số tiền thanh toán phải bằng đúng tiền cọc hoặc tổng tiền booking",
+        400
       );
     }
     const paymentMethod = payload.payment_method === undefined
       ? "transfer"
       : String(payload.payment_method).trim().toLowerCase();
     if (!["transfer", "vnpay"].includes(paymentMethod)) {
-      throw Object.assign(new Error("Phương thức thanh toán không hợp lệ"), { statusCode: 400 });
+      throw httpError("Phương thức thanh toán không hợp lệ", 400);
     }
 
     // 6. Ensure customer record

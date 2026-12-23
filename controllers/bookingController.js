@@ -1,5 +1,19 @@
 const bookingService = require("../services/bookingService");
 
+const sendControllerError = (res, err, fallbackMessage = "Đã xảy ra lỗi hệ thống, vui lòng thử lại sau") => {
+  if (err?.priceChanged) {
+    return res.status(err.statusCode || 409).json({
+      priceChanged: true,
+      total_price: err.currentTotalPrice,
+      message: err.message,
+    });
+  }
+  if (Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 500) {
+    return res.status(err.statusCode).json({ message: err.message });
+  }
+  console.error("[bookingController] Internal error:", err?.stack || err);
+  return res.status(500).json({ message: fallbackMessage });
+};
 
 // ================= GET AVAILABLE ROOMS =================
 exports.getAvailableRooms = async (req, res) => {
@@ -18,7 +32,7 @@ exports.getAvailableRooms = async (req, res) => {
     res.json(rooms);
 
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể tải danh sách phòng trống");
   }
 };
 
@@ -44,7 +58,7 @@ exports.createBooking = async (req, res) => {
     });
 
   } catch (err) {
-    res.status(err.statusCode || 400).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể tạo đơn đặt phòng");
   }
 };
 
@@ -74,7 +88,7 @@ exports.getBookings = async (req, res) => {
     res.json(result);
 
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể tải danh sách đặt phòng");
   }
 };
 
@@ -103,7 +117,7 @@ exports.getMyBookings = async (req, res) => {
     res.json(result);
 
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể tải danh sách đặt phòng");
   }
 };
 
@@ -133,7 +147,7 @@ exports.updateBookingStatus = async (req, res) => {
     res.json({ message: "Cập nhật thành công" });
 
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể cập nhật trạng thái booking");
   }
 };
 
@@ -169,7 +183,7 @@ exports.payFullRemaining = async (req, res) => {
       remaining_amount: result.remaining_amount,
     });
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể thanh toán booking");
   }
 };
 
@@ -188,7 +202,7 @@ exports.confirmPayment = async (req, res) => {
     if (result.notPending) return res.status(409).json({ message: `Khoản thanh toán không còn PENDING (${result.status})` });
     return res.json({ message: result.alreadyConfirmed ? "Khoản thanh toán đã được xác nhận" : "Đã xác nhận thanh toán" });
   } catch (error) {
-    return res.status(500).json({ message: "Không thể xác nhận thanh toán" });
+    return sendControllerError(res, error, "Không thể xác nhận thanh toán");
   }
 };
 
@@ -205,7 +219,7 @@ exports.rejectPayment = async (req, res) => {
     if (result.notPending) return res.status(409).json({ message: `Khoản thanh toán không còn PENDING (${result.status})` });
     return res.json({ message: result.alreadyRejected ? "Khoản thanh toán đã bị từ chối" : "Đã từ chối thanh toán" });
   } catch (error) {
-    return res.status(500).json({ message: "Không thể từ chối thanh toán" });
+    return sendControllerError(res, error, "Không thể từ chối thanh toán");
   }
 };
 
@@ -215,7 +229,7 @@ exports.getDashboardReport = async (req, res) => {
     const result = await bookingService.getDashboardReport({ days: req.query.days });
     return res.json(result);
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể tải báo cáo thống kê");
   }
 };
 
@@ -228,6 +242,6 @@ exports.deleteBooking = async (req, res) => {
     res.json({ message: "Xóa thành công" });
 
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendControllerError(res, err, "Không thể xóa booking");
   }
 };
