@@ -16,12 +16,17 @@
 | Thanh toán 4: số tiền do server tính; payment mới `PENDING` | Đã xong | `utils/paymentAmounts.js`, `services/bookingService.js`, `services/aiBookingDraftService.js`, `services/chatbotBookingService.js`, `controllers/bookingController.js`, test backend liên quan |
 | Thanh toán 5: pay-full admin-only | Đã xong | `routes/bookingRoutes.js`, `services/bookingService.js`, `controllers/bookingController.js`, `repositories/paymentRepository.js`, `tests/booking.test.js` |
 | Thanh toán 6 và bổ sung A/B: admin xác nhận/từ chối, danh sách payments, UI admin, pay-full làm payment chờ thành FAILED | Đã xong trong code và test mock | `routes/bookingRoutes.js`, `controllers/bookingController.js`, `services/bookingService.js`, `repositories/paymentRepository.js`, `repositories/bookingRepository.js`, `hotel-admin/src/services/bookingService.jsx`, `hotel-admin/src/pages/Admin/Bookings.jsx`, `hotel-admin/src/components/BookingPages/BookingTable.jsx`, `hotel-admin/src/pages/MyBookings.jsx`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
-| Thanh toán 7: job hủy UNPAID quá hạn, giới hạn đơn UNPAID mỗi khách | Đã commit trong `b579bac`; **chưa được chủ dự án duyệt diff**; cần sửa lại theo quyết định mới (sau mục 10); chưa kiểm chứng trên MySQL thật | `server.js`, `services/bookingService.js`, `repositories/bookingRepository.js`, `.env.example`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
+| Thanh toán 7: job hủy UNPAID quá hạn, giới hạn đơn UNPAID mỗi khách | Bước 1–4 đã duyệt & commit (`655150c`, `8fd640f`, `62a87b9` ở `hotel-back`; `dc1da9a` ở `hotel-admin`); Bước 5 (`scripts/test-unpaid-job-copy.js` + handoff) chờ duyệt diff; chưa chạy trên MySQL thật | `server.js`, `services/bookingService.js`, `controllers/bookingController.js`, `repositories/bookingRepository.js`, `repositories/paymentRepository.js`, `.env.example`, `scripts/test-unpaid-job-copy.js`, `hotel-admin/src/pages/MyBookings.jsx`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
 | Thanh toán 8: khi hủy không đặt phòng thành `available` | Đã xong, commit `f5d2a96`: chỉ `checked_out` mới trả phòng về `available`; hủy đơn không đụng `room.status`. Quy tắc chuyển trạng thái đã chặn sẵn `checked_in -> cancelled` (chỉ `booked -> checked_in/cancelled`, `checked_in -> checked_out`), có test `rejects invalid transitions...` | `services/bookingService.js`, `tests/booking.test.js` |
-| Thanh toán 9: bắt lỗi lời gọi email không await trong createBooking | Đã xong: lời gọi gửi email bọc trong `Promise.resolve().then(...).catch(...)` (bắt cả rejection lẫn lỗi đồng bộ), có test | `services/bookingService.js`, `tests/booking.test.js` |
-| Thanh toán 10: lỗi nghiệp vụ createBooking trả 400/409 phù hợp | Đã viết, chờ chủ dự án duyệt diff: gắn `statusCode` (400/404/409) cho mọi lỗi nghiệp vụ trong `createBooking` (kể cả `roomId` không nguyên dương và khách thiếu `full_name`/`email` trả 400; phòng không tồn tại trả 404 — lưu ý `aiBookingDraftService.createDraft` giữ nguyên 409 theo quyết định); chuẩn hóa `sendControllerError` cho toàn bộ handler `bookingController` (ẩn chi tiết lỗi 500 và log stack) | `services/bookingService.js`, `controllers/bookingController.js`, `tests/booking.test.js` |
+| Thanh toán 9: bắt lỗi lời gọi email không await trong createBooking | Đã xong, commit `7ae1e6b`: lời gọi gửi email bọc trong `Promise.resolve().then(...).catch(...)` (bắt cả rejection lẫn lỗi đồng bộ), có test | `services/bookingService.js`, `tests/booking.test.js` |
+| Thanh toán 10: lỗi nghiệp vụ createBooking trả 400/409 phù hợp | Đã xong, commit `6655776`: gắn `statusCode` (400/404/409) cho mọi lỗi nghiệp vụ trong `createBooking` (kể cả `roomId` không nguyên dương và khách thiếu `full_name`/`email` trả 400; phòng không tồn tại trả 404 — lưu ý `aiBookingDraftService.createDraft` giữ nguyên 409 theo quyết định); chuẩn hóa `sendControllerError` cho toàn bộ handler `bookingController` (ẩn chi tiết lỗi 500 và log stack) | `services/bookingService.js`, `controllers/bookingController.js`, `tests/booking.test.js` |
 
-**Lưu ý về mục 7:** code hiện đã nằm trong commit `b579bac` (chạy lúc server khởi động rồi mỗi giờ; khóa booking `BOOKED`, chỉ chọn đơn không có payment `PAID`, chuyển sang `cancelled` và log số lượng; hạn mức mặc định 3 booking `BOOKED` chưa có payment `PAID` mỗi user), nhưng **chưa được chủ dự án duyệt diff** và sẽ được cập nhật lại sau mục 10 theo quyết định ở mục 3 & 5. Các test hiện tại dùng mock; chưa xác minh hành vi trên MySQL thật hoặc khi chạy nhiều instance.
+### Hạn giữ chỗ thực tế đang là 48 giờ (`UNPAID_HOLD_HOURS=24` không có tác dụng) — cần chọn phương án
+
+- **Nguyên nhân:** `createBooking` luôn chèn ngay một dòng `payments` với `status = 'PENDING'` ngay lúc tạo đơn. Trong khi đó, job `cancelExpiredUnpaidBookings` không hủy đơn nếu có bất kỳ payment `PENDING` nào được tạo trong `PENDING_GRACE_HOURS` (mặc định `48` giờ). Vì vậy, mọi đơn đặt phòng tạo qua luồng chuẩn đều được giữ tối thiểu **48 giờ**, khiến `UNPAID_HOLD_HOURS=24` không có tác dụng thực tế (chỉ ảnh hưởng đơn không có bản ghi `payments` nào).
+- **Hai lựa chọn để chủ dự án chốt:**
+  1. **Lựa chọn 1 (Một mốc giữ chỗ duy nhất theo `bookings.created_at`):** Bỏ điều kiện `PENDING_GRACE_HOURS` riêng cho dòng `PENDING` sinh tự động lúc đặt đơn; chỉ dùng một hằng số `UNPAID_HOLD_HOURS` (đặt `24` hoặc `48` giờ tùy thời gian lễ tân đối soát) tính từ `bookings.created_at` cho mọi đơn `BOOKED` chưa có payment `PAID`.
+  2. **Lựa chọn 2 (Chỉ tạo payment `PENDING` khi khách báo đã chuyển khoản / mở giao dịch):** `createBooking` chỉ tạo đơn `BOOKED` (`UNPAID`, chưa tạo dòng `payments`). Khi khách bấm xác nhận đã chuyển khoản hoặc gọi cổng thanh toán mới tạo dòng `PENDING`. Khi đó đơn bỏ dở chưa chuyển khoản tự hủy sau `UNPAID_HOLD_HOURS=24`, còn đơn đã báo chuyển khoản được giữ `PENDING_GRACE_HOURS=48` chờ lễ tân đối soát.
 
 ### Các việc nhỏ chatbot còn nợ
 
@@ -65,8 +70,8 @@ Trước mục 8, hủy đơn luôn đặt phòng về `available` (kể cả kh
 
 ## 5. Việc còn lại theo thứ tự ưu tiên
 
-1. **Làm mục 10** (đã viết, chờ duyệt diff). Tiêu chí: lỗi nghiệp vụ được map nhất quán sang 400/403/404/409, lỗi hệ thống vẫn là 500 (log đầy đủ, không lộ chi tiết nội bộ); có test controller/service cho các nhánh chính.
-2. **Xem lại và sửa mục 7 (sau mục 10).** Trước khi sửa, xuất diff của commit `b579bac` (`git show b579bac --output=..\m7.diff -- . ":(exclude)*.patch"`) để chủ dự án duyệt, rồi cập nhật theo hai quyết định đã chốt bên dưới và xác minh trên DB bản sao.
+1. **Duyệt Bước 5 của mục 7 và kiểm chứng trên DB bản sao:** duyệt `scripts/test-unpaid-job-copy.js`, chạy script trên DB bản sao (`_copy` hoặc `_test`, lưu ý kiểm tra cột `payments.created_at` trên DB legacy bên dưới), và chốt Lựa chọn 1 hoặc Lựa chọn 2 về hạn giữ chỗ 24h vs 48h.
+2. **Làm Bước 4b (hướng dẫn thanh toán & mã QR sau khi tạo đơn):** sau khi chủ dự án duyệt kế hoạch, cấu hình thông tin ngân hàng từ `.env`, mở endpoint `GET /api/bookings/:id/payment-instructions`, bỏ modal QR trước khi tạo đơn ở `BookingPage`/`ChatbotWidget`, bỏ nút `"Thanh toán ngay"` gọi `pay-full` ở `MyBookings`, và hiển thị mã đối chiếu chuyển khoản cho admin.
 3. **Kiểm tra production readiness của các mục thanh toán 1–7.** Tiêu chí: xác minh backup, ledger, SQL và concurrency trên DB bản sao; sau đó triển khai mục 2–7 cùng một đợt, không tách riêng.
 4. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. Chưa triển khai.
 
@@ -81,7 +86,9 @@ Trước mục 8, hủy đơn luôn đặt phòng về `available` (kể cả kh
 - Test backend dùng mock cho DB. Chưa chạy test tích hợp trên MySQL thật.
 - Theo thông tin được cung cấp, `scripts/test-payment-migration-copy.js` đã chạy đạt trên DB `hotel_test`: áp dụng, xác nhận duplicate bị từ chối, rollback, áp dụng lại. Source script có assertion cho bước chuyển `PARTIAL_PAID` sang `PAID`, nhưng kết quả được báo lại chưa xác nhận assertion đó; migration chưa chạy trên DB chính.
 - Trạng thái migration 004 trên các DB khác **chưa kiểm chứng**. Script yêu cầu DB test kết thúc `_copy` hoặc `_test`, khác `DB_NAME`, migration 004 chưa áp dụng, có dòng `PARTIAL_PAID` cũ và ít nhất một booking.
-- Job mục 7 có test mock, chưa kiểm chứng scheduler/SQL trên DB thật hoặc triển khai nhiều instance.
+- Job mục 7 có test mock và script tích hợp `scripts/test-unpaid-job-copy.js` (đã kiểm tra cú pháp và guard an toàn tên DB), nhưng chưa chạy trên MySQL bản sao thật hoặc triển khai nhiều instance.
+- **Lệch schema tiềm ẩn giữa DB legacy (`hotel.sql`) và `000_core_schema.sql`:** trong bản dump `hotel.sql` / `hotel (1).sql`, bảng `payments` chưa có cột `created_at` (do bảng tồn tại trước `000_core_schema.sql` dùng `CREATE TABLE IF NOT EXISTS`, và `004_payment_confirmation.sql` chưa thêm cột này) và còn 3 dòng cũ có `payments.status = 'BOOKED'`. Vì `getUnpaidBookingsForCancellation` đang truy vấn `p.created_at`, cần kiểm tra `SHOW COLUMNS FROM payments LIKE 'created_at'` trên DB thực tế và bổ sung migration nếu thiếu trước khi chạy job trên bản sao của `hotel` hoặc production.
+- `MyBookings.jsx` vẫn còn nút `"Thanh toán ngay"` gọi `POST /api/bookings/:id/pay-full` (đã khóa admin-only nên khách bấm sẽ bị 403), và `BookingPage`/`Pay.jsx` cùng `ChatbotWidget.jsx` vẫn đang hiện QR ghi cứng trước khi có `bookingId` — sẽ được thay thế ở Bước 4b.
 - Không deploy mục 2–7 riêng lẻ. Migration và thay đổi ứng dụng cần được đưa cùng đợt để trạng thái dữ liệu, endpoint và UI không lệch nhau.
 - Migration 004 chuyển dữ liệu `PARTIAL_PAID` cũ thành `PAID`; rollback không khôi phục được giá trị cũ. Sao lưu trước khi áp dụng.
 - Frontend build thành công; Vite báo bundle JavaScript lớn hơn 500 kB sau minify.
@@ -102,7 +109,7 @@ npm test
 
 `npm test` chạy `npm run test:regular`. Test Gemini live chỉ bật khi `RUN_LIVE_GEMINI=1`; không đặt biến đó khi chạy bộ test thông thường.
 
-Kết quả gần nhất đã quan sát (sau mục 9): 127 test, 123 pass, 0 fail, 4 skipped.
+Kết quả gần nhất đã quan sát (sau mục 7 bước 4): 135 test, 131 pass, 0 fail, 4 skipped.
 
 ### Migrate
 
@@ -123,9 +130,20 @@ node scripts/test-payment-migration-copy.js
 
 Script gọi `scripts/migrate.js` trên DB copy; source có assertion chuyển `PARTIAL_PAID`, chèn `PENDING` không provider, kiểm tra unique `(provider, transaction_ref)`, rollback rồi áp dụng lại. Theo kết quả được cung cấp, riêng assertion `PARTIAL_PAID -> PAID` chưa được xác nhận. Script không tạo hoặc clone DB giúp người chạy; phải chuẩn bị copy đúng trước. Không chạy nếu chưa chắc biến DB đang trỏ đúng bản sao.
 
+### Thử job hủy đơn UNPAID quá hạn trên DB bản sao
+
+Chuẩn bị DB bản sao đã có đầy đủ schema (gồm migration `004_payment_confirmation.sql` và cột `payments.created_at`), tên kết thúc bằng `_copy` hoặc `_test` và khác `DB_NAME` trong `.env`:
+
+```powershell
+$env:UNPAID_JOB_TEST_DB_NAME = 'hotel_demo_copy'
+node scripts/test-unpaid-job-copy.js
+```
+
+Script tự chèn dữ liệu thử cho 6 kịch bản `(a)`–`(f)` (đơn cũ không payment, đơn cũ có `PAID`, đơn cũ có `PENDING` < 48h, đơn cũ có `PENDING` > 48h chuyển `FAILED`, đơn `checked_in` giữ nguyên và không đụng `room.status`, chạy lần 2 liên tiếp hủy `0` đơn) rồi tự dọn sạch dữ liệu vừa tạo trong `finally`.
+
 ### Biến môi trường
 
-Tên biến thấy trong `.env.example` hoặc script: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_CONNECTION_LIMIT`, `PORT_Server`, `FRONTEND_URL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL`, `CHATBOT_MAX_RETRIES`, `CHATBOT_TIMEOUT_MS`, `DEPOSIT_PERCENT`, `UNPAID_HOLD_HOURS`, `MAX_UNPAID_BOOKINGS_PER_USER`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CLOUD_NAME`, `API_KEY`, `API_SECRET`, `EMAIL_USER`, `EMAIL_PASS`, `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD`, `PAYMENT_MIGRATION_TEST_DB_NAME`.
+Tên biến thấy trong `.env.example` hoặc script: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_CONNECTION_LIMIT`, `PORT_Server`, `FRONTEND_URL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL`, `CHATBOT_MAX_RETRIES`, `CHATBOT_TIMEOUT_MS`, `DEPOSIT_PERCENT`, `UNPAID_HOLD_HOURS`, `PENDING_GRACE_HOURS`, `MAX_UNPAID_BOOKINGS_PER_USER`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CLOUD_NAME`, `API_KEY`, `API_SECRET`, `EMAIL_USER`, `EMAIL_PASS`, `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD`, `PAYMENT_MIGRATION_TEST_DB_NAME`, `UNPAID_JOB_TEST_DB_NAME`.
 
 Không ghi giá trị bí mật vào file bàn giao hoặc commit.
 
@@ -144,8 +162,8 @@ Hai repo riêng, cùng ở nhánh `payment` tại lần kiểm tra:
 
 | Repo | HEAD gần nhất | File chưa commit (`git status --short`) |
 |---|---|---|
-| `hotel-back` | Commit mục 9 + cập nhật handoff/`*.diff` (sau `f5d2a96` — mục 8, `e9466ad` — dọn patch) | Không có sau commit |
-| `hotel-admin` | Commit thêm `*.diff` vào `.gitignore` (sau `9a868f6` — dọn patch, `cabedef` — `21`) | Không có sau commit |
+| `hotel-back` | `62a87b9` (mục 7 bước 4; sau `8fd640f`, `655150c`, `6655776`, `7ae1e6b`, `f5d2a96`, `e9466ad`) | `HANDOFF.md`, `scripts/test-unpaid-job-copy.js` (mục 7 bước 5 chờ duyệt) |
+| `hotel-admin` | `dc1da9a` (MyBookings mục 7 bước 4; sau `9042451`, `9a868f6`, `cabedef`) | Không có sau commit |
 
 Các file frontend booking đã sửa trong phần thanh toán: `src/components/BookingPages/BookingTable.jsx`, `src/pages/Admin/Bookings.jsx`, `src/pages/MyBookings.jsx`, `src/services/bookingService.jsx`. `src/components/ChatbotWidget.jsx` có sửa trong các commit chatbot trước đó; ở giai đoạn thanh toán nó được kiểm tra về tỷ lệ cọc nhưng không sửa. `src/pages/BookingPage.jsx` cũng được kiểm tra về `payment_amount`, không sửa trong các bước thanh toán này.
 
