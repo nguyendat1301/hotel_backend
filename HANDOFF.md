@@ -14,6 +14,7 @@
 | Thanh toán 2: chỉ cộng payment `PAID` | Đã xong | `repositories/paymentRepository.js`, `repositories/bookingRepository.js`, `repositories/dashboardRepository.js`, `tests/dashboardRepository.test.js` |
 | Thanh toán 3: suy ra trạng thái payment của booking | Đã xong | `services/bookingService.js`, `tests/booking.test.js` |
 | Thanh toán 4: số tiền do server tính; payment mới `PENDING` | Đã xong | `utils/paymentAmounts.js`, `services/bookingService.js`, `services/aiBookingDraftService.js`, `services/chatbotBookingService.js`, `controllers/bookingController.js`, test backend liên quan |
+| Thanh toán 4b: hướng dẫn chuyển khoản & QR sau khi tạo đơn | Đợt 1 (backend + test, commit `1fc3459`, `7790051`) và Đợt 2 (frontend, commit `d8f4cc5` + chỉnh nhỏ chờ duyệt) đã xong | `utils/paymentInstructions.js`, `.env.example`, `routes/bookingRoutes.js`, `controllers/bookingController.js`, `services/bookingService.js`, `repositories/bookingRepository.js`, `tests/booking.test.js`, `hotel-admin/src/services/bookingService.jsx`, `hotel-admin/src/utils/clipboard.js`, `hotel-admin/src/components/BookingPages/Pay.jsx`, `hotel-admin/src/components/BookingPages/BookingTable.jsx`, `hotel-admin/src/components/ChatbotWidget.jsx`, `hotel-admin/src/pages/BookingPage.jsx`, `hotel-admin/src/pages/MyBookings.jsx` |
 | Thanh toán 5: pay-full admin-only | Đã xong | `routes/bookingRoutes.js`, `services/bookingService.js`, `controllers/bookingController.js`, `repositories/paymentRepository.js`, `tests/booking.test.js` |
 | Thanh toán 6 và bổ sung A/B: admin xác nhận/từ chối, danh sách payments, UI admin, pay-full làm payment chờ thành FAILED | Đã xong trong code và test mock | `routes/bookingRoutes.js`, `controllers/bookingController.js`, `services/bookingService.js`, `repositories/paymentRepository.js`, `repositories/bookingRepository.js`, `hotel-admin/src/services/bookingService.jsx`, `hotel-admin/src/pages/Admin/Bookings.jsx`, `hotel-admin/src/components/BookingPages/BookingTable.jsx`, `hotel-admin/src/pages/MyBookings.jsx`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
 | Thanh toán 7: job hủy UNPAID quá hạn, giới hạn đơn UNPAID mỗi khách | Đã xong và kiểm chứng trên `hotel_test`: `scripts/test-unpaid-job-copy.js` đạt cả 6 kịch bản (a)–(f); đã bổ sung `UNPAID_JOB_DRY_RUN` và nâng mặc định `UNPAID_HOLD_HOURS=48` | `server.js`, `services/bookingService.js`, `controllers/bookingController.js`, `repositories/bookingRepository.js`, `repositories/paymentRepository.js`, `.env.example`, `scripts/test-unpaid-job-copy.js`, `hotel-admin/src/pages/MyBookings.jsx`, `tests/booking.test.js`, `tests/dashboardRepository.test.js` |
@@ -68,9 +69,9 @@ Trước mục 8, hủy đơn luôn đặt phòng về `available` (kể cả kh
 
 ## 5. Việc còn lại theo thứ tự ưu tiên
 
-1. **Làm Bước 4b (hướng dẫn thanh toán & mã QR sau khi tạo đơn):** Đợt 1 (backend + test) rồi Đợt 2 (frontend).
-2. **Đợt 3 (Bước 4c — Email xác nhận):** để sau Bước 4b — sửa nhãn trạng thái trong `services/emailService.js` (không ghi `"ĐÃ ĐẶT CỌC 50%"` khi payment mới `PENDING`) và bổ sung thông tin hướng dẫn chuyển khoản dạng chữ.
-3. **Kiểm tra production readiness và triển khai lên DB `hotel`** theo mục *Checklist triển khai lên DB `hotel`*.
+1. **Đợt 3 (Bước 4c — Email xác nhận):** sửa nhãn trạng thái trong `services/emailService.js` (không ghi `"ĐÃ ĐẶT CỌC 50%"` khi payment mới `PENDING`) và bổ sung hướng dẫn chuyển khoản dạng chữ.
+2. **Kiểm thử tay toàn bộ luồng chính** (đặt phòng thường, chatbot confirm, hướng dẫn chuyển khoản + nút sao chép, hủy đơn, admin xác nhận/từ chối/đối chiếu mã chuyển khoản).
+3. **Triển khai lên DB `hotel` theo mục *Checklist triển khai lên DB `hotel`*** (sao lưu, migrate `004` → `005` → `006`, dry-run job, đối chiếu trước khi tắt dry-run).
 4. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. **Lưu ý đối soát tự động:** phải khớp nguyên cụm `LAKESIDE<id>` (có ranh giới từ / không theo sau bởi chữ số) vì `LAKESIDE1` là chuỗi con của `LAKESIDE12`. Chưa triển khai.
 
 ### Quyết định chủ dự án đã chốt cho mục 7 và hủy đơn
@@ -86,7 +87,7 @@ Trước mục 8, hủy đơn luôn đặt phòng về `available` (kể cả kh
 - Trạng thái migration 004 trên các DB khác **chưa kiểm chứng**. Script yêu cầu DB test kết thúc `_copy` hoặc `_test`, khác `DB_NAME`, migration 004 chưa áp dụng, có dòng `PARTIAL_PAID` cũ và ít nhất một booking.
 - Job mục 7 có test mock và script tích hợp `scripts/test-unpaid-job-copy.js` (đã kiểm tra cú pháp và guard an toàn tên DB), nhưng chưa chạy trên MySQL bản sao thật hoặc triển khai nhiều instance.
 - **Lệch schema tiềm ẩn giữa DB legacy (`hotel.sql`) và `000_core_schema.sql`:** trong bản dump `hotel.sql` / `hotel (1).sql`, bảng `payments` chưa có cột `created_at` (do bảng tồn tại trước `000_core_schema.sql` dùng `CREATE TABLE IF NOT EXISTS`, và `004_payment_confirmation.sql` chưa thêm cột này) và còn 3 dòng cũ có `payments.status = 'BOOKED'`. Vì `getUnpaidBookingsForCancellation` đang truy vấn `p.created_at`, cần kiểm tra `SHOW COLUMNS FROM payments LIKE 'created_at'` trên DB thực tế và bổ sung migration nếu thiếu trước khi chạy job trên bản sao của `hotel` hoặc production.
-- `MyBookings.jsx` vẫn còn nút `"Thanh toán ngay"` gọi `POST /api/bookings/:id/pay-full` (đã khóa admin-only nên khách bấm sẽ bị 403), và `BookingPage`/`Pay.jsx` cùng `ChatbotWidget.jsx` vẫn đang hiện QR ghi cứng trước khi có `bookingId` — sẽ được thay thế ở Bước 4b.
+- Bước 4b (Đợt 1 + Đợt 2) đã gỡ nút `"Thanh toán ngay"` gọi `pay-full` ở `MyBookings.jsx` và gỡ toàn bộ ảnh QR ghi cứng trước khi tạo đơn ở `Pay.jsx` / `ChatbotWidget.jsx`.
 - Không deploy mục 2–7 riêng lẻ. Migration và thay đổi ứng dụng cần được đưa cùng đợt để trạng thái dữ liệu, endpoint và UI không lệch nhau.
 - Migration 004 chuyển dữ liệu `PARTIAL_PAID` cũ thành `PAID`; rollback không khôi phục được giá trị cũ. Sao lưu trước khi áp dụng.
 - Frontend build thành công; Vite báo bundle JavaScript lớn hơn 500 kB sau minify.
@@ -107,7 +108,7 @@ npm test
 
 `npm test` chạy `npm run test:regular`. Test Gemini live chỉ bật khi `RUN_LIVE_GEMINI=1`; không đặt biến đó khi chạy bộ test thông thường.
 
-Kết quả gần nhất đã quan sát (sau bước 6): 141 test, 137 pass, 0 fail, 4 skipped.
+Kết quả gần nhất đã quan sát (sau bước 4b đợt 1): 146 test, 142 pass, 0 fail, 4 skipped.
 
 ### Migrate
 
@@ -193,8 +194,8 @@ Hai repo riêng, cùng ở nhánh `payment` tại lần kiểm tra:
 
 | Repo | HEAD gần nhất | File chưa commit (`git status --short`) |
 |---|---|---|
-| `hotel-back` | Commit dry-run job + checklist triển khai (sau `0104146`) | Không có sau commit |
-| `hotel-admin` | `8ef2e29` (sau `dc1da9a`, `9042451`, `9a868f6`) | Không có sau commit |
+| `hotel-back` | `7790051` (sau `1fc3459`, `f9c0c20`, `0104146`) | `HANDOFF.md` (chờ duyệt) |
+| `hotel-admin` | `d8f4cc5` (sau `8ef2e29`, `dc1da9a`) | `src/utils/clipboard.js`, `src/components/ChatbotWidget.jsx`, `src/pages/MyBookings.jsx` (chỉnh nhỏ 4b chờ duyệt) |
 
 Các file frontend booking đã sửa trong phần thanh toán: `src/components/BookingPages/BookingTable.jsx`, `src/pages/Admin/Bookings.jsx`, `src/pages/MyBookings.jsx`, `src/services/bookingService.jsx`. `src/components/ChatbotWidget.jsx` có sửa trong các commit chatbot trước đó; ở giai đoạn thanh toán nó được kiểm tra về tỷ lệ cọc nhưng không sửa. `src/pages/BookingPage.jsx` cũng được kiểm tra về `payment_amount`, không sửa trong các bước thanh toán này.
 
