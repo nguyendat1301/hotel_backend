@@ -29,7 +29,7 @@ const BANK_NAMES = {
 };
 
 const getPaymentRefPrefix = () => {
-  const raw = String(process.env.PAYMENT_REF_PREFIX || "").trim();
+  const raw = String(process.env.PAYMENT_REF_PREFIX || "").trim().toUpperCase();
   return VALID_PREFIX_REGEX.test(raw) ? raw : DEFAULT_PAYMENT_REF_PREFIX;
 };
 

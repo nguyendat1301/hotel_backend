@@ -71,7 +71,7 @@ Trước mục 8, hủy đơn luôn đặt phòng về `available` (kể cả kh
 1. **Làm Bước 4b (hướng dẫn thanh toán & mã QR sau khi tạo đơn):** Đợt 1 (backend + test) rồi Đợt 2 (frontend).
 2. **Đợt 3 (Bước 4c — Email xác nhận):** để sau Bước 4b — sửa nhãn trạng thái trong `services/emailService.js` (không ghi `"ĐÃ ĐẶT CỌC 50%"` khi payment mới `PENDING`) và bổ sung thông tin hướng dẫn chuyển khoản dạng chữ.
 3. **Kiểm tra production readiness và triển khai lên DB `hotel`** theo mục *Checklist triển khai lên DB `hotel`*.
-4. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. Chưa triển khai.
+4. **Giai đoạn B: VNPay Sandbox.** Tiêu chí: tạo giao dịch với provider/ref duy nhất; xác minh chữ ký IPN; đối chiếu số tiền, mã đơn, trạng thái và currency với dữ liệu server; chỉ một IPN hợp lệ chuyển `PENDING` sang `PAID`; IPN lặp hoặc transaction_ref trùng không ghi nhận hai lần; test chữ ký sai, sai tiền, sai booking, replay và retry. **Lưu ý đối soát tự động:** phải khớp nguyên cụm `LAKESIDE<id>` (có ranh giới từ / không theo sau bởi chữ số) vì `LAKESIDE1` là chuỗi con của `LAKESIDE12`. Chưa triển khai.
 
 ### Quyết định chủ dự án đã chốt cho mục 7 và hủy đơn
 

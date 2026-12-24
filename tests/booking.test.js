@@ -1837,4 +1837,42 @@ describe("booking payment instructions (step 4b)", () => {
     assert.equal("transaction_ref" in customerList.data[0].payments[0], false);
     assert.equal("confirmed_by" in customerList.data[0].payments[0], false);
   });
+
+  it("uppercases PAYMENT_REF_PREFIX before validation and accepts real JWT payload shapes for admin/owner", async () => {
+    process.env.BANK_BIN = "MB";
+    process.env.BANK_ACCOUNT_NO = "0000000000";
+    process.env.BANK_ACCOUNT_NAME = "SAMPLE HOTEL ACCOUNT";
+    process.env.PAYMENT_REF_PREFIX = "  ht2026  ";
+
+    bookingRepository.getBookingPaymentSummaryById = async () => ({
+      id: 12, status: "BOOKED", total_price: 1000000, owner_user_id: 15, paid_amount: 0, pending_amount: 500000,
+    });
+
+    const jwtAdminUser = {
+      id: 2,
+      role: " ADMIN ",
+      user_name: "admin",
+      email: "admin@gmail.com",
+      tokenType: "access",
+      iat: 1700000000,
+      exp: 1700000900,
+    };
+    const jwtOwnerUser = {
+      id: 15,
+      role: "user",
+      user_name: "Mạnh Đức",
+      email: "dat5ka12@gmail.com",
+      tokenType: "access",
+    };
+
+    const adminRes = createMockRes();
+    await bookingController.getPaymentInstructions({ params: { id: "12" }, user: jwtAdminUser }, adminRes);
+    assert.equal(adminRes.statusCode, 200);
+    assert.equal(adminRes.body.transfer_content, "HT202612");
+
+    const ownerRes = createMockRes();
+    await bookingController.getPaymentInstructions({ params: { id: "12" }, user: jwtOwnerUser }, ownerRes);
+    assert.equal(ownerRes.statusCode, 200);
+    assert.equal(ownerRes.body.transfer_content, "HT202612");
+  });
 });

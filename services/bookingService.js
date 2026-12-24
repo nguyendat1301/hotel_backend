@@ -450,10 +450,11 @@ const getBookings = async ({
   };
 };
 
+const isAdminUser = (user) =>
+  String(user?.role || "").toLowerCase().trim() === "admin";
+
 const canAccessBooking = (user, ownerUserId) =>
-  ["admin"].includes(
-    String(user?.role || "").toLowerCase().trim()
-  ) ||
+  isAdminUser(user) ||
   (user?.id != null &&
     ownerUserId != null &&
     String(ownerUserId) === String(user.id));
@@ -484,7 +485,7 @@ const updateBookingStatus = async ({ id, status, user }) => {
     }
 
     const currentStatus = String(booking.status || "").toLowerCase();
-    const isAdmin = String(user?.role || "").toLowerCase().trim() === "admin";
+    const isAdmin = isAdminUser(user);
     if (!isAdmin && requestedStatus !== "cancelled") {
       await connection.rollback();
       return { forbidden: true };
@@ -544,7 +545,7 @@ const updateBookingStatus = async ({ id, status, user }) => {
 };
 
 const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
-  if (String(user?.role || "").toLowerCase().trim() !== "admin") {
+  if (!isAdminUser(user)) {
     return { forbidden: true };
   }
   const paymentMethod = String(payment_method || "").toLowerCase().trim();
@@ -615,7 +616,7 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
 };
 
 const confirmPayment = async ({ id, paymentId, user }) => {
-  if (String(user?.role || "").toLowerCase().trim() !== "admin") return { forbidden: true };
+  if (!isAdminUser(user)) return { forbidden: true };
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
@@ -660,7 +661,7 @@ const confirmPayment = async ({ id, paymentId, user }) => {
 };
 
 const rejectPayment = async ({ id, paymentId, user }) => {
-  if (String(user?.role || "").toLowerCase().trim() !== "admin") return { forbidden: true };
+  if (!isAdminUser(user)) return { forbidden: true };
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
@@ -732,7 +733,7 @@ const getPaymentInstructions = async ({ id, user }) => {
   if (!booking) {
     return { notFound: true };
   }
-  const isAdmin = String(user?.role || "").toLowerCase().trim() === "admin";
+  const isAdmin = isAdminUser(user);
   const isOwner = user?.id != null && Number(booking.owner_user_id) === Number(user.id);
   if (!isAdmin && !isOwner) {
     return { notFound: true };
