@@ -727,11 +727,20 @@ const cancelExpiredUnpaidBookings = async () => {
     await connection.beginTransaction();
     const holdHours = Math.max(1, Number.parseInt(process.env.UNPAID_HOLD_HOURS, 10) || 24);
     const pendingGraceHours = Math.max(1, Number.parseInt(process.env.PENDING_GRACE_HOURS, 10) || 48);
+    const dryRun = /^(?:1|true|yes)$/i.test(String(process.env.UNPAID_JOB_DRY_RUN || "").trim());
     const bookings = await bookingRepository.getUnpaidBookingsForCancellation(
       connection,
       holdHours,
       pendingGraceHours
     );
+    if (dryRun) {
+      await connection.rollback();
+      const wouldCancelIds = bookings.map((booking) => booking.id);
+      console.log(
+        `[unpaid-booking-job] DRY RUN: would cancel ${wouldCancelIds.length} booking(s): [${wouldCancelIds.join(", ")}]`
+      );
+      return { dryRun: true, cancelledCount: 0, wouldCancelIds };
+    }
     let cancelledCount = 0;
     for (const booking of bookings) {
       if (await bookingRepository.cancelBooking(connection, booking.id)) {

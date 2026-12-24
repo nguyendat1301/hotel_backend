@@ -33,6 +33,7 @@ const originalFailPendingPaymentsByBookingId = paymentRepository.failPendingPaym
 const originalDepositPercent = process.env.DEPOSIT_PERCENT;
 const originalUnpaidHoldHours = process.env.UNPAID_HOLD_HOURS;
 const originalPendingGraceHours = process.env.PENDING_GRACE_HOURS;
+const originalUnpaidJobDryRun = process.env.UNPAID_JOB_DRY_RUN;
 const originalMaxUnpaidBookings = process.env.MAX_UNPAID_BOOKINGS_PER_USER;
 const originalLockUserForUnpaidBookingLimit = bookingRepository.lockUserForUnpaidBookingLimit;
 const originalCountUnpaidActiveBookingsForUser = bookingRepository.countUnpaidActiveBookingsForUser;
@@ -72,6 +73,8 @@ afterEach(() => {
   else process.env.UNPAID_HOLD_HOURS = originalUnpaidHoldHours;
   if (originalPendingGraceHours === undefined) delete process.env.PENDING_GRACE_HOURS;
   else process.env.PENDING_GRACE_HOURS = originalPendingGraceHours;
+  if (originalUnpaidJobDryRun === undefined) delete process.env.UNPAID_JOB_DRY_RUN;
+  else process.env.UNPAID_JOB_DRY_RUN = originalUnpaidJobDryRun;
   if (originalMaxUnpaidBookings === undefined) delete process.env.MAX_UNPAID_BOOKINGS_PER_USER;
   else process.env.MAX_UNPAID_BOOKINGS_PER_USER = originalMaxUnpaidBookings;
 });
@@ -409,6 +412,34 @@ describe("booking payment status", () => {
       () => bookingService.cancelExpiredUnpaidBookings(),
       (err) => err.message === "pool exhausted"
     );
+  });
+
+  it("logs candidate booking IDs without modifying data when UNPAID_JOB_DRY_RUN is enabled", async () => {
+    process.env.UNPAID_JOB_DRY_RUN = "true";
+    let rolledBack = false;
+    let committed = false;
+    let cancelled = false;
+    let failedPending = false;
+    db.getConnection = async () => ({
+      beginTransaction: async () => {},
+      commit: async () => { committed = true; },
+      rollback: async () => { rolledBack = true; },
+      release: () => {},
+    });
+    bookingRepository.getUnpaidBookingsForCancellation = async () => [{ id: 4 }, { id: 9 }];
+    bookingRepository.cancelBooking = async () => { cancelled = true; return true; };
+    paymentRepository.failPendingPaymentsByBookingId = async () => { failedPending = true; return 1; };
+    const logs = [];
+    console.log = (...args) => logs.push(args.join(" "));
+
+    const result = await bookingService.cancelExpiredUnpaidBookings();
+
+    assert.deepEqual(result, { dryRun: true, cancelledCount: 0, wouldCancelIds: [4, 9] });
+    assert.equal(rolledBack, true);
+    assert.equal(committed, false);
+    assert.equal(cancelled, false);
+    assert.equal(failedPending, false);
+    assert.match(logs[0], /DRY RUN.*2 booking.*4, 9/);
   });
 });
 

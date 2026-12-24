@@ -21,6 +21,7 @@ if (!configuredDatabase || testDatabase.toLowerCase() === configuredDatabase.toL
 process.env.DB_NAME = testDatabase;
 process.env.UNPAID_HOLD_HOURS = "24";
 process.env.PENDING_GRACE_HOURS = "48";
+process.env.UNPAID_JOB_DRY_RUN = "0";
 
 const db = require("../db");
 const bookingService = require("../services/bookingService");
