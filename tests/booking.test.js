@@ -24,6 +24,7 @@ const originalUpdateRoomStatusByBookingId = roomRepository.updateRoomStatusByBoo
 const originalGetRoomsWithDetailsByIds = roomRepository.getRoomsWithDetailsByIds;
 const originalGetBookingDetailsForEmail = bookingRepository.getBookingDetailsForEmail;
 const originalGetBookingTotalById = bookingRepository.getBookingTotalById;
+const originalGetBookingPaymentSummaryById = bookingRepository.getBookingPaymentSummaryById;
 const originalFindCustomerIdByUserId = customerRepository.findCustomerIdByUserId;
 const originalFindCustomerIdByEmail = customerRepository.findCustomerIdByEmail;
 const originalCreateCustomerTransaction = customerRepository.createCustomerTransaction;
@@ -35,6 +36,10 @@ const originalUnpaidHoldHours = process.env.UNPAID_HOLD_HOURS;
 const originalPendingGraceHours = process.env.PENDING_GRACE_HOURS;
 const originalUnpaidJobDryRun = process.env.UNPAID_JOB_DRY_RUN;
 const originalMaxUnpaidBookings = process.env.MAX_UNPAID_BOOKINGS_PER_USER;
+const originalBankBin = process.env.BANK_BIN;
+const originalBankAccountNo = process.env.BANK_ACCOUNT_NO;
+const originalBankAccountName = process.env.BANK_ACCOUNT_NAME;
+const originalPaymentRefPrefix = process.env.PAYMENT_REF_PREFIX;
 const originalLockUserForUnpaidBookingLimit = bookingRepository.lockUserForUnpaidBookingLimit;
 const originalCountUnpaidActiveBookingsForUser = bookingRepository.countUnpaidActiveBookingsForUser;
 const originalGetUnpaidBookingsForCancellation = bookingRepository.getUnpaidBookingsForCancellation;
@@ -55,6 +60,7 @@ afterEach(() => {
   roomRepository.getRoomsWithDetailsByIds = originalGetRoomsWithDetailsByIds;
   bookingRepository.getBookingDetailsForEmail = originalGetBookingDetailsForEmail;
   bookingRepository.getBookingTotalById = originalGetBookingTotalById;
+  bookingRepository.getBookingPaymentSummaryById = originalGetBookingPaymentSummaryById;
   customerRepository.findCustomerIdByUserId = originalFindCustomerIdByUserId;
   customerRepository.findCustomerIdByEmail = originalFindCustomerIdByEmail;
   customerRepository.createCustomerTransaction = originalCreateCustomerTransaction;
@@ -77,6 +83,14 @@ afterEach(() => {
   else process.env.UNPAID_JOB_DRY_RUN = originalUnpaidJobDryRun;
   if (originalMaxUnpaidBookings === undefined) delete process.env.MAX_UNPAID_BOOKINGS_PER_USER;
   else process.env.MAX_UNPAID_BOOKINGS_PER_USER = originalMaxUnpaidBookings;
+  if (originalBankBin === undefined) delete process.env.BANK_BIN;
+  else process.env.BANK_BIN = originalBankBin;
+  if (originalBankAccountNo === undefined) delete process.env.BANK_ACCOUNT_NO;
+  else process.env.BANK_ACCOUNT_NO = originalBankAccountNo;
+  if (originalBankAccountName === undefined) delete process.env.BANK_ACCOUNT_NAME;
+  else process.env.BANK_ACCOUNT_NAME = originalBankAccountName;
+  if (originalPaymentRefPrefix === undefined) delete process.env.PAYMENT_REF_PREFIX;
+  else process.env.PAYMENT_REF_PREFIX = originalPaymentRefPrefix;
 });
 
 describe("booking payment status", () => {
@@ -1641,5 +1655,186 @@ describe("new customer validation against real DB schema", () => {
     } finally {
       Object.assign(aiBookingDraftRepository, originals);
     }
+  });
+});
+
+describe("booking payment instructions (step 4b)", () => {
+  const createMockRes = () => {
+    const res = {
+      statusCode: 200,
+      body: undefined,
+      status(code) { res.statusCode = code; return res; },
+      json(payload) { res.body = payload; return res; },
+    };
+    return res;
+  };
+
+  it("returns 200 with bank info, encoded QR, hold_hours, and no sensitive fields for owner and admin", async () => {
+    process.env.BANK_BIN = "MB";
+    process.env.BANK_ACCOUNT_NO = "0000000000";
+    process.env.BANK_ACCOUNT_NAME = "SAMPLE HOTEL ACCOUNT";
+    process.env.PAYMENT_REF_PREFIX = "LAKESIDE";
+    process.env.UNPAID_HOLD_HOURS = "24";
+    process.env.PENDING_GRACE_HOURS = "72";
+
+    bookingRepository.getBookingPaymentSummaryById = async (id) => {
+      assert.equal(id, 123);
+      return {
+        id: 123,
+        status: "BOOKED",
+        total_price: 2000000,
+        owner_user_id: 42,
+        paid_amount: 0,
+        pending_amount: 1000000,
+      };
+    };
+
+    const ownerRes = createMockRes();
+    await bookingController.getPaymentInstructions(
+      { params: { id: "123" }, user: { id: 42, role: "user" } },
+      ownerRes
+    );
+    assert.equal(ownerRes.statusCode, 200);
+    assert.equal(ownerRes.body.booking_id, 123);
+    assert.equal(ownerRes.body.bank_configured, true);
+    assert.equal(ownerRes.body.bank_bin, "MB");
+    assert.equal(ownerRes.body.bank_name, "MB Bank");
+    assert.equal(ownerRes.body.account_no, "0000000000");
+    assert.equal(ownerRes.body.account_name, "SAMPLE HOTEL ACCOUNT");
+    assert.equal(ownerRes.body.transfer_content, "LAKESIDE123");
+    assert.equal(ownerRes.body.expected_transfer_ref, "LAKESIDE123");
+    assert.equal(ownerRes.body.pending_amount, 1000000);
+    assert.equal(ownerRes.body.remaining_amount, 2000000);
+    assert.equal(ownerRes.body.hold_hours, 72);
+    assert.match(ownerRes.body.qr_url, /^https:\/\/img\.vietqr\.io\/image\/MB-0000000000-compact\.png\?/);
+    assert.match(ownerRes.body.qr_url, /amount=1000000/);
+    assert.match(ownerRes.body.qr_url, /addInfo=LAKESIDE123/);
+    assert.match(ownerRes.body.qr_url, /accountName=SAMPLE\+HOTEL\+ACCOUNT/);
+    assert.equal("transaction_ref" in ownerRes.body, false);
+    assert.equal("confirmed_by" in ownerRes.body, false);
+
+    // Admin can access another user's booking payment instructions
+    const adminRes = createMockRes();
+    await bookingController.getPaymentInstructions(
+      { params: { id: "123" }, user: { id: 1, role: "admin" } },
+      adminRes
+    );
+    assert.equal(adminRes.statusCode, 200);
+    assert.equal(adminRes.body.expected_transfer_ref, "LAKESIDE123");
+  });
+
+  it("returns 404 for non-owners, nonexistent bookings, and invalid IDs", async () => {
+    bookingRepository.getBookingPaymentSummaryById = async (id) => (
+      id === 123
+        ? { id: 123, status: "BOOKED", total_price: 2000000, owner_user_id: 42, paid_amount: 0, pending_amount: 1000000 }
+        : null
+    );
+
+    for (const req of [
+      { params: { id: "123" }, user: { id: 99, role: "user" } },
+      { params: { id: "999" }, user: { id: 42, role: "user" } },
+      { params: { id: "abc" }, user: { id: 42, role: "user" } },
+      { params: { id: "0" }, user: { id: 42, role: "user" } },
+    ]) {
+      const res = createMockRes();
+      await bookingController.getPaymentInstructions(req, res);
+      assert.equal(res.statusCode, 404);
+    }
+  });
+
+  it("omits qr_url when booking is cancelled, bank config is missing, or booking is fully paid", async () => {
+    process.env.BANK_BIN = "MB";
+    process.env.BANK_ACCOUNT_NO = "0000000000";
+    process.env.BANK_ACCOUNT_NAME = "SAMPLE HOTEL ACCOUNT";
+    process.env.PAYMENT_REF_PREFIX = "LAKESIDE";
+
+    // Cancelled booking -> qr_url is null
+    bookingRepository.getBookingPaymentSummaryById = async () => ({
+      id: 124, status: "cancelled", total_price: 2000000, owner_user_id: 42, paid_amount: 0, pending_amount: 1000000,
+    });
+    const cancelledRes = createMockRes();
+    await bookingController.getPaymentInstructions(
+      { params: { id: "124" }, user: { id: 42, role: "user" } },
+      cancelledRes
+    );
+    assert.equal(cancelledRes.statusCode, 200);
+    assert.equal(cancelledRes.body.qr_url, null);
+
+    // Fully paid booking -> pending_amount = 0, remaining_amount = 0, qr_url = null
+    bookingRepository.getBookingPaymentSummaryById = async () => ({
+      id: 125, status: "BOOKED", total_price: 2000000, owner_user_id: 42, paid_amount: 2000000, pending_amount: 0,
+    });
+    const paidRes = createMockRes();
+    await bookingController.getPaymentInstructions(
+      { params: { id: "125" }, user: { id: 42, role: "user" } },
+      paidRes
+    );
+    assert.equal(paidRes.statusCode, 200);
+    assert.equal(paidRes.body.pending_amount, 0);
+    assert.equal(paidRes.body.remaining_amount, 0);
+    assert.equal(paidRes.body.qr_url, null);
+
+    // Missing bank config -> bank_configured = false, qr_url = null
+    delete process.env.BANK_ACCOUNT_NO;
+    bookingRepository.getBookingPaymentSummaryById = async () => ({
+      id: 126, status: "BOOKED", total_price: 2000000, owner_user_id: 42, paid_amount: 0, pending_amount: 1000000,
+    });
+    const missingBankRes = createMockRes();
+    await bookingController.getPaymentInstructions(
+      { params: { id: "126" }, user: { id: 42, role: "user" } },
+      missingBankRes
+    );
+    assert.equal(missingBankRes.statusCode, 200);
+    assert.equal(missingBankRes.body.bank_configured, false);
+    assert.equal(missingBankRes.body.qr_url, null);
+  });
+
+  it("enforces [A-Z0-9]+ for PAYMENT_REF_PREFIX and adds expected_transfer_ref to admin booking list only", async () => {
+    process.env.BANK_BIN = "MB";
+    process.env.BANK_ACCOUNT_NO = "0000000000";
+    process.env.BANK_ACCOUNT_NAME = "SAMPLE HOTEL ACCOUNT";
+
+    bookingRepository.getBookingPaymentSummaryById = async () => ({
+      id: 55, status: "BOOKED", total_price: 1000000, owner_user_id: 42, paid_amount: 0, pending_amount: 500000,
+    });
+
+    for (const invalidPrefix of ["LAKE SIDE", "lakeside", "LAKE-1", "LAKESIDE!", ""]) {
+      process.env.PAYMENT_REF_PREFIX = invalidPrefix;
+      const res = createMockRes();
+      await bookingController.getPaymentInstructions(
+        { params: { id: "55" }, user: { id: 42, role: "user" } },
+        res
+      );
+      assert.equal(res.body.transfer_content, "LAKESIDE55", `prefix=${invalidPrefix}`);
+    }
+
+    process.env.PAYMENT_REF_PREFIX = "HT2026";
+    const validPrefixRes = createMockRes();
+    await bookingController.getPaymentInstructions(
+      { params: { id: "55" }, user: { id: 42, role: "user" } },
+      validPrefixRes
+    );
+    assert.equal(validPrefixRes.body.transfer_content, "HT202655");
+
+    // Admin list includes expected_transfer_ref; customer list omits it and sensitive payment fields
+    bookingRepository.countBookings = async () => 1;
+    bookingRepository.getBookings = async ({ includeSensitivePayments }) => [{
+      id: 55,
+      total_price: 1000000,
+      paid_amount: 0,
+      payments: [
+        includeSensitivePayments
+          ? { id: 1, amount: 500000, status: "PENDING", transaction_ref: "TX1", confirmed_by: null }
+          : { id: 1, amount: 500000, status: "PENDING" },
+      ],
+    }];
+
+    const adminList = await bookingService.getBookings({ includeSensitivePayments: true });
+    assert.equal(adminList.data[0].expected_transfer_ref, "HT202655");
+
+    const customerList = await bookingService.getBookings({ userId: 42, includeSensitivePayments: false });
+    assert.equal("expected_transfer_ref" in customerList.data[0], false);
+    assert.equal("transaction_ref" in customerList.data[0].payments[0], false);
+    assert.equal("confirmed_by" in customerList.data[0].payments[0], false);
   });
 });

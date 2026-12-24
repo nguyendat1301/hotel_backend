@@ -8,6 +8,11 @@ const emailService = require("./emailService");
 const { calculateNights, getTodayDateOnly, isValidDateOnly } = require("../utils/dateOnly");
 const { getPagination, getPaginationMetadata } = require("../utils/pagination");
 const { getPaymentAmounts, resolvePaymentAmount } = require("../utils/paymentAmounts");
+const {
+  buildPaymentInstructions,
+  formatExpectedTransferRef,
+  getEffectiveHoldHours,
+} = require("../utils/paymentInstructions");
 
 let unpaidCancellationRunning = false;
 
@@ -337,6 +342,7 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
       total_rooms: roomDetailsToInsert.length,
       deposit_amount: paymentAmounts.depositAmount,
       total_amount: paymentAmounts.totalAmount,
+      hold_hours: getEffectiveHoldHours(),
     };
   } catch (error) {
     await connection.rollback();
@@ -426,6 +432,9 @@ const getBookings = async ({
       paid_amount: paidAmount,
       remaining_amount: remainingAmount,
       payment_status: derivePaymentStatus(totalPrice, paidAmount),
+      ...(includeSensitivePayments === true
+        ? { expected_transfer_ref: formatExpectedTransferRef(row.id) }
+        : {}),
     };
   });
 
@@ -714,6 +723,31 @@ const getDashboardReport = async ({ days }) => {
   };
 };
 
+const getPaymentInstructions = async ({ id, user }) => {
+  const bookingId = Number(id);
+  if (!Number.isInteger(bookingId) || bookingId < 1) {
+    return { notFound: true };
+  }
+  const booking = await bookingRepository.getBookingPaymentSummaryById(bookingId);
+  if (!booking) {
+    return { notFound: true };
+  }
+  const isAdmin = String(user?.role || "").toLowerCase().trim() === "admin";
+  const isOwner = user?.id != null && Number(booking.owner_user_id) === Number(user.id);
+  if (!isAdmin && !isOwner) {
+    return { notFound: true };
+  }
+  return {
+    instructions: buildPaymentInstructions({
+      bookingId: booking.id,
+      status: booking.status,
+      totalPrice: booking.total_price,
+      paidAmount: booking.paid_amount,
+      pendingAmount: booking.pending_amount,
+    }),
+  };
+};
+
 const deleteBooking = async (id) => {
   await bookingRepository.deleteBooking(id);
 };
@@ -725,7 +759,7 @@ const cancelExpiredUnpaidBookings = async () => {
   try {
     connection = await db.getConnection();
     await connection.beginTransaction();
-    const holdHours = Math.max(1, Number.parseInt(process.env.UNPAID_HOLD_HOURS, 10) || 24);
+    const holdHours = Math.max(1, Number.parseInt(process.env.UNPAID_HOLD_HOURS, 10) || 48);
     const pendingGraceHours = Math.max(1, Number.parseInt(process.env.PENDING_GRACE_HOURS, 10) || 48);
     const dryRun = /^(?:1|true|yes)$/i.test(String(process.env.UNPAID_JOB_DRY_RUN || "").trim());
     const bookings = await bookingRepository.getUnpaidBookingsForCancellation(
@@ -765,6 +799,7 @@ module.exports = {
   createBooking,
   derivePaymentStatus,
   getBookings,
+  getPaymentInstructions,
   updateBookingStatus,
   payFullRemaining,
   confirmPayment,

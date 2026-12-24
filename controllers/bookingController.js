@@ -57,6 +57,7 @@ exports.createBooking = async (req, res) => {
       total_rooms: result.total_rooms,
       deposit_amount: result.deposit_amount,
       total_amount: result.total_amount,
+      hold_hours: result.hold_hours,
     });
 
   } catch (err) {
@@ -124,6 +125,22 @@ exports.getMyBookings = async (req, res) => {
 };
 
 
+
+// ================= GET PAYMENT INSTRUCTIONS =================
+exports.getPaymentInstructions = async (req, res) => {
+  try {
+    const result = await bookingService.getPaymentInstructions({
+      id: req.params.id,
+      user: req.user,
+    });
+    if (result.notFound) {
+      return res.status(404).json({ message: "Không tìm thấy booking" });
+    }
+    return res.json(result.instructions);
+  } catch (err) {
+    return sendControllerError(res, err, "Không thể tải hướng dẫn thanh toán");
+  }
+};
 
 // ================= UPDATE STATUS =================
 exports.updateBookingStatus = async (req, res) => {
