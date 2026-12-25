@@ -13,6 +13,7 @@ const {
   formatExpectedTransferRef,
   getEffectiveHoldHours,
 } = require("../utils/paymentInstructions");
+const { SEPAY_PG_PROVIDER, getSepayPgConfig } = require("../utils/sepayPg");
 
 let unpaidCancellationRunning = false;
 
@@ -763,6 +764,11 @@ const cancelExpiredUnpaidBookings = async () => {
     const holdHours = Math.max(1, Number.parseInt(process.env.UNPAID_HOLD_HOURS, 10) || 48);
     const pendingGraceHours = Math.max(1, Number.parseInt(process.env.PENDING_GRACE_HOURS, 10) || 48);
     const dryRun = /^(?:1|true|yes)$/i.test(String(process.env.UNPAID_JOB_DRY_RUN || "").trim());
+    const sepayExpireMinutes = getSepayPgConfig().expireMinutes;
+    await paymentRepository.failExpiredProviderPendingPayments(connection, {
+      provider: SEPAY_PG_PROVIDER,
+      expireMinutes: sepayExpireMinutes,
+    });
     const bookings = await bookingRepository.getUnpaidBookingsForCancellation(
       connection,
       holdHours,

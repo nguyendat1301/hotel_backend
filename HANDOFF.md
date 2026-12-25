@@ -142,7 +142,13 @@ Script tự chèn dữ liệu thử cho 6 kịch bản `(a)`–`(f)` (đơn cũ 
 
 ### Biến môi trường
 
-Tên biến thấy trong `.env.example` hoặc script: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_CONNECTION_LIMIT`, `PORT_Server`, `FRONTEND_URL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL`, `CHATBOT_MAX_RETRIES`, `CHATBOT_TIMEOUT_MS`, `DEPOSIT_PERCENT`, `UNPAID_HOLD_HOURS`, `PENDING_GRACE_HOURS`, `UNPAID_JOB_DRY_RUN`, `MAX_UNPAID_BOOKINGS_PER_USER`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CLOUD_NAME`, `API_KEY`, `API_SECRET`, `EMAIL_USER`, `EMAIL_PASS`, `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD`, `PAYMENT_MIGRATION_TEST_DB_NAME`, `UNPAID_JOB_TEST_DB_NAME`.
+Tên biến thấy trong `.env.example` hoặc script: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_CONNECTION_LIMIT`, `PORT_Server`, `FRONTEND_URL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL`, `CHATBOT_MAX_RETRIES`, `CHATBOT_TIMEOUT_MS`, `DEPOSIT_PERCENT`, `UNPAID_HOLD_HOURS`, `PENDING_GRACE_HOURS`, `UNPAID_JOB_DRY_RUN`, `MAX_UNPAID_BOOKINGS_PER_USER`, `BANK_BIN`, `BANK_ACCOUNT_NO`, `BANK_ACCOUNT_NAME`, `PAYMENT_REF_PREFIX`, `SEPAY_PG_ENV`, `SEPAY_PG_MERCHANT_ID`, `SEPAY_PG_SECRET_KEY`, `SEPAY_PG_IPN_SECRET_KEY`, `SEPAY_PG_RETURN_URL`, `SEPAY_PG_EXPIRE_MINUTES`, `SEPAY_PG_IPN_ALLOWLIST`, `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CLOUD_NAME`, `API_KEY`, `API_SECRET`, `EMAIL_USER`, `EMAIL_PASS`, `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD`, `PAYMENT_MIGRATION_TEST_DB_NAME`, `UNPAID_JOB_TEST_DB_NAME`.
+
+Lưu ý Giai đoạn B (Cổng thanh toán SePay):
+- SePay PG dùng **hai khóa độc lập**: `SEPAY_PG_SECRET_KEY` (ký form checkout tại **Cổng thanh toán → Cấu hình → Thông tin đơn vị**) và `SEPAY_PG_IPN_SECRET_KEY` (xác thực header `X-Secret-Key` tại **Cổng thanh toán → Cấu hình → IPN**).
+- IPN chỉ ghi `PAID` khi đồng thời khớp `notification_type=ORDER_PAID`, `order.order_status=CAPTURED`, `order.order_currency=VND`, `transaction.transaction_status=APPROVED`, `transaction.transaction_type=PAYMENT`.
+- Nguyên tắc bảo toàn tiền: IPN hợp lệ cho khoản `FAILED` quá hạn, đơn đã `cancelled`, hoặc làm `paid_amount > total_price` vẫn ghi `PAID` và log `[SEPAY_MANUAL_REFUND_REQUIRED]` (không PII) để lễ tân/admin đối soát hoàn tiền thủ công. Lưu ý: nếu hai phiên SePay đang chờ cùng lúc (ví dụ khách mở hai tab thanh toán) đều được thanh toán thành công, cả hai khoản đều có thể được ghi `PAID` và khoản thứ hai cần hoàn tiền thủ công (được ghi log `[SEPAY_MANUAL_REFUND_REQUIRED]`). Chưa làm nhãn hiển thị hoàn tiền thủ công trên bảng admin.
+- Có thể giới hạn IP gọi IPN bằng `SEPAY_PG_IPN_ALLOWLIST` theo danh sách IP công khai tại `https://developer.sepay.vn/vi/dia-chi-ip` (không thay thế `X-Secret-Key`).
 
 Không ghi giá trị bí mật vào file bàn giao hoặc commit.
 

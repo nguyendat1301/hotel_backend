@@ -252,7 +252,7 @@ const getBookingPaymentSummaryById = async (id) => {
         b.total_price,
         c.user_id AS owner_user_id,
         COALESCE(SUM(CASE WHEN p.status = 'PAID' THEN p.amount ELSE 0 END), 0) AS paid_amount,
-        COALESCE(SUM(CASE WHEN p.status = 'PENDING' THEN p.amount ELSE 0 END), 0) AS pending_amount
+        COALESCE(SUM(CASE WHEN p.status = 'PENDING' AND COALESCE(p.provider, '') <> 'sepay_pg' THEN p.amount ELSE 0 END), 0) AS pending_amount
       FROM bookings b
       JOIN customers c ON c.id = b.customer_id
       LEFT JOIN payments p ON p.booking_id = b.id

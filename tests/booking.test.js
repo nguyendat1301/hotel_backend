@@ -31,6 +31,7 @@ const originalCreateCustomerTransaction = customerRepository.createCustomerTrans
 const originalCreatePayment = paymentRepository.createPayment;
 const originalGetPaidAmountByBookingId = paymentRepository.getPaidAmountByBookingId;
 const originalFailPendingPaymentsByBookingId = paymentRepository.failPendingPaymentsByBookingId;
+const originalFailExpiredProviderPendingPayments = paymentRepository.failExpiredProviderPendingPayments;
 const originalDepositPercent = process.env.DEPOSIT_PERCENT;
 const originalUnpaidHoldHours = process.env.UNPAID_HOLD_HOURS;
 const originalPendingGraceHours = process.env.PENDING_GRACE_HOURS;
@@ -67,6 +68,7 @@ afterEach(() => {
   paymentRepository.createPayment = originalCreatePayment;
   paymentRepository.getPaidAmountByBookingId = originalGetPaidAmountByBookingId;
   paymentRepository.failPendingPaymentsByBookingId = originalFailPendingPaymentsByBookingId;
+  paymentRepository.failExpiredProviderPendingPayments = originalFailExpiredProviderPendingPayments;
   bookingRepository.lockUserForUnpaidBookingLimit = originalLockUserForUnpaidBookingLimit;
   bookingRepository.countUnpaidActiveBookingsForUser = originalCountUnpaidActiveBookingsForUser;
   bookingRepository.getUnpaidBookingsForCancellation = originalGetUnpaidBookingsForCancellation;
@@ -366,6 +368,7 @@ describe("booking payment status", () => {
     let graceHours;
     const steps = [];
     let roomTouched = false;
+    paymentRepository.failExpiredProviderPendingPayments = async () => 0;
     bookingRepository.getUnpaidBookingsForCancellation = async (tx, hours, pendingHours) => {
       assert.equal(tx, connection);
       holdHours = hours;
@@ -409,6 +412,7 @@ describe("booking payment status", () => {
     db.getConnection = async () => ({
       beginTransaction: async () => { }, commit: async () => { }, rollback: async () => { }, release: () => { },
     });
+    paymentRepository.failExpiredProviderPendingPayments = async () => 0;
     bookingRepository.getUnpaidBookingsForCancellation = () => new Promise((resolve) => { releaseSelection = resolve; });
     const firstRun = bookingService.cancelExpiredUnpaidBookings();
     await new Promise((resolve) => setImmediate(resolve));
@@ -440,6 +444,7 @@ describe("booking payment status", () => {
       rollback: async () => { rolledBack = true; },
       release: () => {},
     });
+    paymentRepository.failExpiredProviderPendingPayments = async () => 0;
     bookingRepository.getUnpaidBookingsForCancellation = async () => [{ id: 4 }, { id: 9 }];
     bookingRepository.cancelBooking = async () => { cancelled = true; return true; };
     paymentRepository.failPendingPaymentsByBookingId = async () => { failedPending = true; return 1; };

@@ -1,3 +1,5 @@
+const { isSepayPgConfigured } = require("./sepayPg");
+
 const DEFAULT_PAYMENT_REF_PREFIX = "LAKESIDE";
 const VALID_PREFIX_REGEX = /^[A-Z0-9]+$/;
 
@@ -85,6 +87,7 @@ const buildPaymentInstructions = ({
     remaining_amount: remainingAmount,
     hold_hours: getEffectiveHoldHours(),
     qr_url: qrUrl,
+    sepay_enabled: isSepayPgConfigured(),
   };
 };
 

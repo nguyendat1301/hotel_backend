@@ -14,6 +14,7 @@ const bookingRoutes = require('./routes/bookingRoutes');
 const customerRoutes = require('./routes/customerRoute');
 const chatbotRoute = require('./routes/chatbotRoute')
 const aiBookingDraftRoutes = require('./routes/aiBookingDraftRoutes');
+const sepayPgRoutes = require('./routes/sepayPgRoutes');
 const { checkGeminiConnection } = require('./services/chatbotService');
 const bookingService = require('./services/bookingService');
 
@@ -39,6 +40,7 @@ app.use('/api/bookings', bookingRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/chatbot', chatbotRoute);
 app.use('/api/ai', aiBookingDraftRoutes);
+app.use('/api/payments/sepay', sepayPgRoutes);
 app.use('/api', authRoutes);
 
 
