@@ -150,6 +150,23 @@ Lưu ý Giai đoạn B (Cổng thanh toán SePay):
 - Nguyên tắc bảo toàn tiền: IPN hợp lệ cho khoản `FAILED` quá hạn, đơn đã `cancelled`, hoặc làm `paid_amount > total_price` vẫn ghi `PAID` và log `[SEPAY_MANUAL_REFUND_REQUIRED]` (không PII) để lễ tân/admin đối soát hoàn tiền thủ công. Lưu ý: nếu hai phiên SePay đang chờ cùng lúc (ví dụ khách mở hai tab thanh toán) đều được thanh toán thành công, cả hai khoản đều có thể được ghi `PAID` và khoản thứ hai cần hoàn tiền thủ công (được ghi log `[SEPAY_MANUAL_REFUND_REQUIRED]`). Chưa làm nhãn hiển thị hoàn tiền thủ công trên bảng admin.
 - Có thể giới hạn IP gọi IPN bằng `SEPAY_PG_IPN_ALLOWLIST` theo danh sách IP công khai tại `https://developer.sepay.vn/vi/dia-chi-ip` (không thay thế `X-Secret-Key`).
 
+### Hướng dẫn chạy thử SePay Sandbox với `ngrok` & 4 kịch bản thử tay
+
+1. **Cấu hình chạy thử cục bộ:**
+   - Điền đủ 4 biến trong `hotel-back/.env`: `SEPAY_PG_ENV=sandbox`, `SEPAY_PG_MERCHANT_ID`, `SEPAY_PG_SECRET_KEY` (từ **Cổng thanh toán → Cấu hình → Thông tin đơn vị**), `SEPAY_PG_IPN_SECRET_KEY` (khóa tự đặt ở tab IPN), `SEPAY_PG_RETURN_URL=http://localhost:5173/payment/sepay-return`.
+   - Khởi động backend (`PORT_Server=5000`), frontend (`localhost:5173`) và chạy `ngrok http 5000`.
+   - Vào `my.sepay.vn` (bật **Test Mode**) → **Cổng thanh toán → Cấu hình → IPN**, chọn xác thực `SECRET_KEY` khớp `SEPAY_PG_IPN_SECRET_KEY`, điền IPN URL: `https://<domain>.ngrok-free.dev/api/payments/sepay/ipn`.
+   - Lưu ý: gói `ngrok` miễn phí đổi domain mỗi lần khởi động lại → cần cập nhật lại IPN URL trên cổng Sandbox trước khi test. Theo dõi mọi request IPN đến máy tại `http://127.0.0.1:4040`.
+2. **4 kịch bản thử tay bắt buộc:**
+   - **Kịch bản 1 (Thành công):** Đặt phòng → mở modal hướng dẫn → bấm **Thanh toán qua SePay** → hoàn tất thanh toán trên trang Sandbox → kiểm tra `http://127.0.0.1:4040` thấy `POST /api/payments/sepay/ipn` trả `200 {"success":true}`, DB ghi `PAID` + `paid_at`, trang `/payment/sepay-return` hiển thị thành công và các dòng `PENDING` khác bị chuyển `FAILED` nếu đã đủ tiền.
+   - **Kịch bản 2 (Replay IPN):** Trên giao diện inspect `http://127.0.0.1:4040`, bấm **Replay** đúng request IPN thành công vừa rồi → backend trả `200 {"success":true,"alreadyConfirmed":true}`, số tiền `PAID` trong DB không tăng thêm.
+   - **Kịch bản 3 (Sai khóa `X-Secret-Key`):** Gửi thử `POST /api/payments/sepay/ipn` với header `X-Secret-Key` sai (hoặc rỗng) → backend trả `401`, DB không đổi, log không chứa giá trị khóa.
+   - **Kịch bản 4 (Hủy ở trang SePay):** Tạo phiên thanh toán mới → bấm hủy ở trang `pay-sandbox.sepay.vn` → trình duyệt quay về `/payment/sepay-return` → trang gọi `/api/payments/sepay/result` và hiển thị đúng trạng thái trong DB (`PENDING`/`FAILED`), tuyệt đối không tự chuyển `PAID`.
+3. **Việc còn lại:**
+   - Thử tay end-to-end 4 kịch bản SePay Sandbox ở trên.
+   - Đợt 4c: bổ sung hướng dẫn thanh toán vào email xác nhận đặt phòng.
+   - Triển khai lên DB `hotel` theo mục **Checklist triển khai lên DB `hotel`** bên dưới.
+
 Không ghi giá trị bí mật vào file bàn giao hoặc commit.
 
 ### Checklist triển khai lên DB `hotel`
