@@ -326,6 +326,8 @@ const createBooking = async ({ payload, user, expectedTotalPrice, excludeDraftId
           checkInDate,
           checkOutDate,
           totalPrice: calculatedTotalPrice,
+          paidAmount,
+          pendingAmount: acceptedPaymentAmount,
           paymentStatus: derivePaymentStatus(calculatedTotalPrice, paidAmount),
           rooms: roomDetailsToInsert,
           totalRooms: roomDetailsToInsert.length,
@@ -597,6 +599,8 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
       try {
         await emailService.sendBookingConfirmation(bookingDetails.email, {
           ...bookingDetails,
+          paidAmount: paidAmount + remainingAmount,
+          pendingAmount: 0,
           paymentStatus: "PAID",
         });
       } catch (emailErr) {

@@ -22,11 +22,16 @@ const chat = async (req, res) => {
         const { message, history = [], sessionId } = req.body;
 
         // --- Validation ---
-        if (typeof message !== 'string' || !message.trim()) {
+        if (typeof message !== 'string') {
             return res.status(400).json({ message: 'Vui lòng nhập câu hỏi' });
         }
 
-        if (message.length > MAX_MESSAGE_LENGTH) {
+        const normalizedMessage = message.normalize('NFC').trim();
+        if (!normalizedMessage) {
+            return res.status(400).json({ message: 'Vui lòng nhập câu hỏi' });
+        }
+
+        if (normalizedMessage.length > MAX_MESSAGE_LENGTH) {
             return res.status(400).json({
                 message: `Câu hỏi không được vượt quá ${MAX_MESSAGE_LENGTH} ký tự`
             });
@@ -49,7 +54,7 @@ const chat = async (req, res) => {
             bookingDraftNotice,
             proposalCancelled = false,
         } = await generateAnswer(
-            message.trim(),
+            normalizedMessage,
             history,
             req.user,
             sessionId
