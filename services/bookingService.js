@@ -589,27 +589,34 @@ const payFullRemaining = async ({ id, payment_method = "cash", user }) => {
       confirmedBy: user.id,
     });
 
-    // Fetch details before commit so that any query errors trigger a clean rollback
-    const bookingDetails = await bookingRepository.getBookingDetailsForEmail(connection, id);
-
     await connection.commit();
 
-    // Send confirmation email
-    if (bookingDetails) {
-      try {
-        await emailService.sendBookingConfirmation(bookingDetails.email, {
-          ...bookingDetails,
-          paidAmount: paidAmount + remainingAmount,
-          pendingAmount: 0,
-          paymentStatus: "PAID",
+    const newPaidAmount = paidAmount + remainingAmount;
+    const recipientEmail = booking.customer_email;
+    if (recipientEmail && newPaidAmount <= totalPrice) {
+      Promise.resolve()
+        .then(() =>
+          emailService.sendPaymentReceipt(recipientEmail, {
+            bookingId: booking.id || id,
+            customerName: booking.customer_name,
+            amountReceived: remainingAmount,
+            paymentMethod,
+            paidAt: new Date(),
+            totalPaid: newPaidAmount,
+            totalPrice,
+            remainingAmount: 0,
+          })
+        )
+        .catch((emailErr) => {
+          console.error(
+            `[payment-receipt] Gửi email biên nhận thanh toán nốt thất bại cho đơn #${id}:`,
+            emailErr?.message || emailErr
+          );
         });
-      } catch (emailErr) {
-        console.error("Gửi email thanh toán nốt thất bại:", emailErr);
-      }
     }
 
     return {
-      paid_amount: paidAmount + remainingAmount,
+      paid_amount: newPaidAmount,
       remaining_amount: 0,
     };
   } catch (error) {
@@ -650,12 +657,42 @@ const confirmPayment = async ({ id, paymentId, user }) => {
     }
 
     const paidAmount = await paymentRepository.getPaidAmountByBookingId(connection, id);
-    if (paidAmount + Number(payment.amount) > Number(booking.total_price)) {
+    const paymentAmount = Number(payment.amount) || 0;
+    const totalPrice = Number(booking.total_price) || 0;
+    const newPaidAmount = paidAmount + paymentAmount;
+    if (newPaidAmount > totalPrice) {
       await connection.rollback();
       return { exceedsTotal: true };
     }
-    await paymentRepository.confirmPendingPayment(connection, { paymentId, confirmedBy: user.id });
+    const confirmed = await paymentRepository.confirmPendingPayment(connection, {
+      paymentId,
+      confirmedBy: user.id,
+    });
     await connection.commit();
+
+    if (confirmed && booking.customer_email && newPaidAmount <= totalPrice) {
+      Promise.resolve()
+        .then(() =>
+          emailService.sendPaymentReceipt(booking.customer_email, {
+            bookingId: booking.id || id,
+            customerName: booking.customer_name,
+            amountReceived: paymentAmount,
+            provider: payment.provider,
+            paymentMethod: payment.payment_method,
+            paidAt: new Date(),
+            totalPaid: newPaidAmount,
+            totalPrice,
+            remainingAmount: Math.max(0, totalPrice - newPaidAmount),
+          })
+        )
+        .catch((emailErr) => {
+          console.error(
+            `[payment-receipt] Gửi email biên nhận xác nhận thất bại cho đơn #${id}:`,
+            emailErr?.message || emailErr
+          );
+        });
+    }
+
     return { confirmed: true };
   } catch (error) {
     await connection.rollback();

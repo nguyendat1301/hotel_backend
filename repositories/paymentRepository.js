@@ -29,7 +29,7 @@ const getPaidAmountByBookingId = async (connection, id) => {
 
 const getPaymentForUpdate = async (connection, { bookingId, paymentId }) => {
   const [[payment]] = await connection.query(
-    `SELECT id, booking_id, amount, status
+    `SELECT id, booking_id, amount, status, provider, payment_method
      FROM payments WHERE booking_id = ? AND id = ? FOR UPDATE`,
     [bookingId, paymentId]
   );

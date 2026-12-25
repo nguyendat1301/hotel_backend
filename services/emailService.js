@@ -27,6 +27,33 @@ const formatVND = (amount) =>
     Number(amount) || 0
   );
 
+const formatVietnamDateTime = (value) => {
+  const date = value instanceof Date ? value : new Date(value || Date.now());
+  const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(safeDate);
+};
+
+const resolvePaymentChannelLabel = ({ provider, paymentMethod } = {}) => {
+  const normalizedProvider = String(provider || "").trim().toLowerCase();
+  const normalizedMethod = String(paymentMethod || "").trim().toLowerCase();
+  if (normalizedProvider === "sepay_pg" || normalizedMethod.startsWith("sepay")) {
+    return "SePay";
+  }
+  if (normalizedMethod === "cash") {
+    return "Tiền mặt";
+  }
+  return "Chuyển khoản";
+};
+
 const resolvePaymentBadge = (paymentStatus) => {
   const normalized = String(paymentStatus || "").trim().toUpperCase();
   if (normalized === "PAID") {
@@ -250,6 +277,117 @@ const buildBookingConfirmationEmail = (bookingDetails = {}) => {
   };
 };
 
+const buildPaymentReceiptEmail = (details = {}) => {
+  const totalPrice = Math.max(0, Number(details.totalPrice) || 0);
+  const amountReceived = Math.max(0, Number(details.amountReceived) || 0);
+  const totalPaid = Math.max(0, Number(details.totalPaid) || 0);
+  const remainingAmount =
+    details.remainingAmount !== undefined && details.remainingAmount !== null
+      ? Math.max(0, Number(details.remainingAmount) || 0)
+      : Math.max(0, totalPrice - totalPaid);
+
+  const isFullyPaid = remainingAmount <= 0;
+  const badge = isFullyPaid
+    ? { label: "ĐÃ THANH TOÁN ĐỦ", background: "#dcfce7", color: "#166534" }
+    : { label: "ĐÃ THANH TOÁN MỘT PHẦN", background: "#fef3c7", color: "#92400e" };
+
+  const channelLabel = resolvePaymentChannelLabel({
+    provider: details.provider,
+    paymentMethod: details.paymentMethod,
+  });
+  const paidAtText = formatVietnamDateTime(details.paidAt);
+
+  const safeBookingId = escapeHtml(details.bookingId);
+  const safeCustomerName = escapeHtml(details.customerName || "quý khách");
+
+  const remainingNoticeHtml = !isFullyPaid
+    ? `
+      <div style="margin: 20px 0; padding: 16px; background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 13px; color: #78350f;">
+        <p style="margin: 0; font-weight: 600;">
+          Bạn có thể thanh toán phần còn lại trong mục Đơn của tôi.
+        </p>
+      </div>
+    `
+    : "";
+
+  return {
+    subject: `🧾 Biên nhận thanh toán đơn đặt phòng #${details.bookingId} - LakeSide Hotel`,
+    html: `
+        <div style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; max-width: 650px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e0e0e0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
+          <div style="background: linear-gradient(135deg, #1e3a8a 0%, #3b82f6 100%); padding: 32px 20px; text-align: center; color: #ffffff;">
+            <h1 style="margin: 0; font-size: 24px; letter-spacing: 1px; font-weight: 800;">BIÊN NHẬN THANH TOÁN</h1>
+            <p style="opacity: 0.9; margin-top: 8px; font-size: 14px;">Cảm ơn bạn đã lựa chọn LakeSide Hotel</p>
+          </div>
+
+          <div style="padding: 30px; color: #334155; line-height: 1.6;">
+            <p style="font-size: 16px;">Chào <strong>${safeCustomerName}</strong>,</p>
+            <p>Hệ thống đã ghi nhận khoản thanh toán cho đơn đặt phòng của bạn với thông tin chi tiết như sau:</p>
+
+            <table style="width: 100%; border-collapse: collapse; margin: 20px 0; background-color: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0;">
+              <tr>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 14px;">Mã đơn hàng</td>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: bold; color: #1e3a8a; font-size: 15px;">#${safeBookingId}</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 14px;">Số tiền vừa nhận</td>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 800; color: #166534; font-size: 15px;">${escapeHtml(formatVND(amountReceived))}</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 14px;">Kênh thanh toán</td>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 600; color: #0f172a;">${escapeHtml(channelLabel)}</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 14px;">Thời điểm ghi nhận (GMT+7)</td>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 600; color: #0f172a;">${escapeHtml(paidAtText)}</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 14px;">Tổng đã thanh toán</td>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #0f172a;">${escapeHtml(formatVND(totalPaid))}</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 14px;">Còn lại</td>
+                <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #ea580c;">${escapeHtml(formatVND(remainingAmount))}</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; color: #64748b; font-size: 14px;">Trạng thái thanh toán</td>
+                <td style="padding: 12px 16px; text-align: right;">
+                  <span style="background-color: ${badge.background}; color: ${badge.color}; padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: bold; display: inline-block;">
+                    ${escapeHtml(badge.label)}
+                  </span>
+                </td>
+              </tr>
+            </table>
+
+            ${remainingNoticeHtml}
+          </div>
+
+          <div style="background-color: #f8fafc; padding: 20px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0;">
+            <p style="margin: 4px 0;">Hotline hỗ trợ: <strong>0123 456 789</strong> | Email: <strong>support@lakesidehotel.vn</strong></p>
+            <p style="margin: 4px 0;">Địa chỉ: 123 Đường Hồ Tây, Quận Tây Hồ, Hà Nội, Việt Nam</p>
+          </div>
+        </div>
+      `,
+  };
+};
+
+const sendPaymentReceipt = async (email, details) => {
+  const recipient = String(email || "").trim();
+  if (!recipient) return false;
+  try {
+    const { subject, html } = buildPaymentReceiptEmail(details);
+    await transporter.sendMail({
+      from: `"LakeSide Hotel" <${process.env.EMAIL_USER}>`,
+      to: recipient,
+      subject,
+      html,
+    });
+    return true;
+  } catch (error) {
+    console.error("[payment-receipt] Error sending email:", error?.message || error);
+    return false;
+  }
+};
+
 const sendBookingConfirmation = async (email, bookingDetails) => {
   try {
     const { subject, html } = buildBookingConfirmationEmail(bookingDetails);
@@ -317,7 +455,11 @@ const sendResetPasswordEmail = async (to, resetLink) => {
 
 module.exports = {
   escapeHtml,
+  formatVietnamDateTime,
+  resolvePaymentChannelLabel,
   buildBookingConfirmationEmail,
+  buildPaymentReceiptEmail,
   sendBookingConfirmation,
+  sendPaymentReceipt,
   sendResetPasswordEmail,
 };

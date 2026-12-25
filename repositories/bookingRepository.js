@@ -232,7 +232,7 @@ const updateBookingStatus = async (connection, { id, status }) => {
 const getBookingTotalById = async (connection, id) => {
   const [[booking]] = await connection.query(
     `
-      SELECT b.id, b.total_price, b.status, c.user_id AS owner_user_id
+      SELECT b.id, b.total_price, b.status, c.user_id AS owner_user_id, c.email AS customer_email, c.full_name AS customer_name
       FROM bookings b
       JOIN customers c ON c.id = b.customer_id
       WHERE b.id = ?

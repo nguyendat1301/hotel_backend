@@ -1,6 +1,7 @@
 const db = require("../db");
 const bookingRepository = require("../repositories/bookingRepository");
 const paymentRepository = require("../repositories/paymentRepository");
+const emailService = require("./emailService");
 const {
   SEPAY_PG_PROVIDER,
   getSepayPgConfig,
@@ -294,7 +295,8 @@ const handleIpn = async ({ secretKeyHeader, clientIp, payload }) => {
     }
 
     const isCancelledBooking = String(booking.status || "").toLowerCase() === "cancelled";
-    if (isCancelledBooking || paidAmount > totalPrice) {
+    const isOverpaid = paidAmount > totalPrice;
+    if (isCancelledBooking || isOverpaid) {
       console.warn("[SEPAY_MANUAL_REFUND_REQUIRED]", {
         bookingId: booking.id,
         paymentId: payment.id,
@@ -304,6 +306,27 @@ const handleIpn = async ({ secretKeyHeader, clientIp, payload }) => {
         paidAmount,
         totalPrice,
       });
+    } else if (booking.customer_email) {
+      Promise.resolve()
+        .then(() =>
+          emailService.sendPaymentReceipt(booking.customer_email, {
+            bookingId: booking.id,
+            customerName: booking.customer_name,
+            amountReceived: receivedAmount,
+            provider: SEPAY_PG_PROVIDER,
+            paymentMethod: normalizeGatewayPaymentMethod(payload?.transaction?.payment_method) || "sepay",
+            paidAt: new Date(),
+            totalPaid: paidAmount,
+            totalPrice,
+            remainingAmount: Math.max(0, totalPrice - paidAmount),
+          })
+        )
+        .catch((emailErr) => {
+          console.error(
+            `[payment-receipt] Gửi email biên nhận thất bại cho đơn #${booking.id}:`,
+            emailErr?.message || emailErr
+          );
+        });
     }
 
     return {
