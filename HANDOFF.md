@@ -2,7 +2,7 @@
 
 ## 1. Tổng quan trạng thái thực tế
 
-Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `hotel-admin` đã hoàn tất ở tầng code + unit/mock test; **trạng thái migration trên DB chính `hotel` chưa xác minh và chưa gộp nhánh**.
+Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `hotel-admin` đã hoàn tất ở tầng code + unit/mock test; **migration `004`–`006` đã được áp dụng lên DB chính `hotel` (chưa rõ thời điểm), cần kiểm tra dữ liệu thử nghiệm và so sánh với ảnh chụp trước thử nghiệm; chưa gộp nhánh**.
 
 | Phân hệ | Trạng thái hiện tại | Thành phần chính |
 |---|---|---|
@@ -11,7 +11,7 @@ Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `
 | **Cổng thanh toán SePay (Sandbox)** | Hoàn tất Đợt 1 (backend) + Đợt 2 (frontend + chỉnh nhỏ); **đã thử tay đạt 4 kịch bản (thanh toán thành công, replay IPN, sai khóa, hủy ở trang SePay)** | `utils/sepayPg.js`, `services/sepayPgService.js`, `controllers/sepayPgController.js`, `routes/sepayPgRoutes.js`, `tests/sepayPg.test.js`, `hotel-admin/src/utils/sepayCheckout.js`, `hotel-admin/src/pages/SepayReturnPage.jsx`, `hotel-admin/src/routes/publicRoutes.jsx`, `hotel-admin/src/pages/MyBookings.jsx`, `hotel-admin/src/components/ChatbotWidget.jsx` |
 | **Email xác nhận & Biên nhận thanh toán** | Hoàn tất Đợt 3 (xác nhận) & Đợt 3b (biên nhận); **đã thử tay đạt qua SMTP thật** | `services/emailService.js`, `services/bookingService.js`, `services/sepayPgService.js`, `tests/emailService.test.js` |
 | **Hủy đơn UNPAID tự động** | Hoàn tất và đã kiểm chứng 6 kịch bản (a)–(f) trên `hotel_test` | `server.js`, `services/bookingService.js`, `repositories/bookingRepository.js`, `repositories/paymentRepository.js`, `scripts/test-unpaid-job-copy.js` |
-| **Migrations `004` → `005` → `006`** | Đã áp dụng `004`, `005`, `006` và thử đạt rollback `004` trên `hotel_test`; **rollback `005` và `006` đã chạy đạt trên `hotel_mig_test` (dựng từ bản dump trước `005`), gồm cả hai kịch bản rollback của `005` và vòng áp dụng - rollback - áp dụng lại**; **DB chính `hotel` chưa xác minh** | `migrations/004_payment_confirmation.sql`, `005_payments_created_at.sql`, `006_payment_legacy_status.sql`, `migrations/rollback/004..006`, `scripts/migrate.js`, `scripts/test-payment-migrations-005-006-copy.js` |
+| **Migrations `004` → `005` → `006`** | Đã áp dụng `004`, `005`, `006` và thử đạt rollback `004` trên `hotel_test`; rollback `005` và `006` đã chạy đạt trên `hotel_mig_test` (dựng từ bản dump trước `005`), gồm cả hai kịch bản rollback của `005` và vòng áp dụng - rollback - áp dụng lại; **trên DB chính `hotel`: kết quả `SELECT migration_name FROM schema_migrations` cho thấy `000` đến `006` đều đã áp dụng (chưa rõ thời điểm), cần kiểm tra dữ liệu thử nghiệm và so sánh với ảnh chụp trước thử nghiệm** | `migrations/004_payment_confirmation.sql`, `005_payments_created_at.sql`, `006_payment_legacy_status.sql`, `migrations/rollback/004..006`, `scripts/migrate.js`, `scripts/test-payment-migrations-005-006-copy.js` |
 
 ---
 
@@ -77,25 +77,32 @@ Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `
 - **Trạng thái kiểm chứng rollback `005` và `006`:** **rollback `005` và `006` đã chạy đạt trên `hotel_mig_test` (dựng từ bản dump trước `005`), gồm cả hai kịch bản rollback của `005` (cột có sẵn thì giữ, cột do `005` thêm thì gỡ) và vòng áp dụng - rollback - áp dụng lại** qua `node scripts/test-payment-migrations-005-006-copy.js` (với `PAYMENT_MIGRATION_TEST_DB_NAME=hotel_mig_test`).
 
 ### Checklist triển khai lên DB `hotel`
-1. **Xác minh hiện trạng DB `hotel` (chỉ đọc, bắt buộc chạy trước):**
-   - `SELECT migration_name FROM schema_migrations;` (nếu bảng tồn tại) để biết chính xác đã áp dụng những migration nào.
-   - `SHOW COLUMNS FROM payments;` để kiểm tra cột hiện có (`provider`, `transaction_ref`, `confirmed_by`, `created_at`, `status`).
-2. **Dừng backend & sao lưu DB `hotel`** (PowerShell, tránh UTF-16):
+
+> **CẢNH BÁO QUAN TRỌNG:** Khi backend khởi động với `DB_NAME=hotel` và `UNPAID_JOB_DRY_RUN` **khác `true`**, job `cancelExpiredUnpaidBookings` sẽ chạy ngay lúc khởi động và **hủy đơn thật** trong DB `hotel`. Bắt buộc đặt `UNPAID_JOB_DRY_RUN=true` trong lần chạy đầu cho tới khi hoàn tất đối chiếu.
+
+*(Kết quả `SELECT migration_name FROM schema_migrations` trên `hotel` cho thấy `000` đến `006` đều đã áp dụng — bỏ bước chạy migration trên `hotel`.)*
+
+1. **Sao lưu DB `hotel` hiện tại trước mọi thao tác dọn hoặc thay đổi dữ liệu** (PowerShell, tránh UTF-16):
    `mysqldump --single-transaction --default-character-set=utf8mb4 --result-file=hotel_backup_YYYYMMDD_HHMM.sql hotel`
    Kiểm tra file khác 0 byte và kết thúc bằng `-- Dump completed`.
-3. **Chạy migrate theo thứ tự `004` → `005` → `006`:** `npm run db:migrate` tại `hotel-back`.
-4. **Kiểm tra sau migrate:**
-   - `SELECT migration_name, applied_at FROM schema_migrations ORDER BY migration_name;` (đủ `000`–`006`).
-   - `SHOW COLUMNS FROM payments LIKE 'created_at';` (`Null=NO`, `Default=CURRENT_TIMESTAMP`, không `on update`).
+2. **Kiểm tra sau áp dụng migration `000`–`006` (truy vấn chỉ đọc):**
+   - `SELECT migration_name, applied_at FROM schema_migrations ORDER BY migration_name;` (xác nhận đủ `000`–`006` và xem thời điểm áp dụng).
+   - `SHOW COLUMNS FROM payments;` (xác nhận có `provider`, `transaction_ref`, `confirmed_by`, `created_at` với `Null=NO`, `Default=CURRENT_TIMESTAMP`, không `on update`).
    - `SELECT COUNT(*) FROM payments WHERE created_at IS NULL;` (`0`).
-   - `SELECT status, COUNT(*) FROM payments GROUP BY status;` (chỉ trong `PAID`, `PENDING`, `FAILED`, `REFUNDED`).
-5. **Khởi động với `UNPAID_JOB_DRY_RUN=true`:** đọc log `[unpaid-booking-job] DRY RUN: would cancel N booking(s): [...]`, đối chiếu SQL xem không có đơn đã trả tiền nào nằm trong danh sách rồi mới đổi `UNPAID_JOB_DRY_RUN=false` và khởi động lại.
+   - `SELECT status, COUNT(*) FROM payments GROUP BY status;` (chỉ trong `PAID`, `PENDING`, `FAILED`, `REFUNDED`) và kiểm tra bảng phụ `payments_status_backup_006`.
+3. **Đối chiếu trạng thái đơn trước/sau với ảnh chụp (dump) trước thử nghiệm:**
+   - So sánh bảng `bookings`, `payments`, `room` hiện tại trên `hotel` với bản dump trước thử nghiệm để phát hiện đơn bị đổi trạng thái ngoài ý muốn và xác định các bản ghi thử nghiệm phát sinh.
+4. **Dọn dữ liệu thử nghiệm (chỉ làm sau khi đã sao lưu ở bước 1):**
+   - Xóa hoặc khôi phục các đơn/payment thử nghiệm trên `hotel` theo kết quả đối chiếu ở bước 3.
+5. **Khởi động backend lần đầu với `UNPAID_JOB_DRY_RUN=true`:**
+   - Đọc log `[unpaid-booking-job] DRY RUN: would cancel N booking(s): [...]`.
+   - Chạy truy vấn chỉ đọc đối chiếu từng đơn trong danh sách `wouldCancelIds` cùng lịch sử `payments` của chúng; **chỉ đổi `UNPAID_JOB_DRY_RUN=false` và khởi động lại khi xác nhận không có đơn đã trả tiền nào nằm trong danh sách**.
 6. **Kiểm thử tay các luồng chính & 4 kịch bản SePay Sandbox với `ngrok` (đã thử tay đạt trên Sandbox):**
    - Chạy `ngrok http 5000`, cấu hình IPN URL `https://<domain>.ngrok-free.dev/api/payments/sepay/ipn` tại `my.sepay.vn` (**Test Mode** → **Cổng thanh toán → Cấu hình → IPN**, chọn `SECRET_KEY` khớp `SEPAY_PG_IPN_SECRET_KEY`), theo dõi request tại `http://127.0.0.1:4040` (lưu ý domain ngrok miễn phí đổi khi restart).
    - 4 kịch bản: (1) thanh toán thành công → IPN `200`, DB `PAID`, trang `/payment/sepay-return` báo thành công; (2) replay IPN từ `127.0.0.1:4040` → `200 alreadyConfirmed: true`, không cộng trùng; (3) sai `X-Secret-Key` → `401`, DB không đổi; (4) hủy ở trang SePay → `/payment/sepay-return` hiện đúng trạng thái DB, không tự `PAID`.
 7. **Quy trình quay lại (Rollback):**
    - Dừng backend mới.
-   - **Ưu tiên (đầy đủ nhất):** khôi phục bản sao lưu ở bước 2 qua `cmd /c`:
+   - **Ưu tiên (đầy đủ nhất):** khôi phục bản sao lưu ở bước 1 (hoặc bản chụp trước thử nghiệm) qua `cmd /c`:
      `cmd /c "\"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe\" -u root -p --default-character-set=utf8mb4 hotel < hotel_backup_YYYYMMDD_HHMM.sql"`
    - Nếu rollback từng migration: chạy ngược `migrations/rollback/006_payment_legacy_status.sql` → `005_payments_created_at.sql` → `004_payment_confirmation.sql` và xóa 3 dòng tương ứng trong `schema_migrations` (lưu ý rollback `004` không khôi phục `PARTIAL_PAID` cũ; bảng `payments_status_backup_006` giữ lại để xóa tay sau khi xác nhận).
    - Quay mã nguồn về commit trước triển khai và khởi động lại dịch vụ.
@@ -110,7 +117,7 @@ Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `
 4. **Chính sách hoàn cọc (`REFUNDED`) chưa có & lệch thống kê đơn hủy:** chưa có quy trình hoàn cọc; `dashboardRepository` đang lọc `LOWER(b.status) != 'cancelled'` nên tiền `PAID` trên các đơn đã hủy không xuất hiện trong `collected_revenue`.
 5. **Dữ liệu `room.status` cũ:** trước Mục 8, hủy đơn từng đặt phòng về `available` kể cả khi đang `occupied` cho đơn khác; cần rà bằng truy vấn chỉ-đọc trước khi sửa tay.
 6. **Cọc 50% ghi cứng ở UI & lint có sẵn:** `BookingPage.jsx` và `ChatbotWidget.jsx` vẫn tính cọc 50% theo `Math.round(total / 2)` (nếu đổi `DEPOSIT_PERCENT` khác 50 sẽ lệch server). `BookingPage.jsx` còn 4 lỗi `no-unused-vars` có sẵn từ phần quét CCCD dở dang.
-7. **Phạm vi kiểm chứng thực tế:** bộ test tự động backend (`179 tests — 175 pass, 0 fail, 4 skipped`) dùng mock DB; riêng **SePay Sandbox (4 kịch bản: thành công, replay IPN, sai khóa, hủy)**, **email xác nhận/biên nhận qua SMTP thật**, rollback `004` trên `hotel_test`, và **rollback `005`/`006` trên `hotel_mig_test` (dựng từ bản dump trước `005`, gồm cả hai kịch bản rollback `005` và vòng áp dụng - rollback - áp dụng lại)** đều đã thử đạt. Chỉ còn hiện trạng DB chính `hotel` là chưa xác minh.
+7. **Phạm vi kiểm chứng thực tế:** bộ test tự động backend (`179 tests — 175 pass, 0 fail, 4 skipped`) dùng mock DB; riêng **SePay Sandbox (4 kịch bản: thành công, replay IPN, sai khóa, hủy)**, **email xác nhận/biên nhận qua SMTP thật**, rollback `004` trên `hotel_test`, và **rollback `005`/`006` trên `hotel_mig_test` (dựng từ bản dump trước `005`, gồm cả hai kịch bản rollback `005` và vòng áp dụng - rollback - áp dụng lại)** đều đã thử đạt. Trên DB chính `hotel`, migration `004`–`006` đã được áp dụng (chưa rõ thời điểm), cần kiểm tra dữ liệu thử nghiệm và so sánh với ảnh chụp trước thử nghiệm; lưu ý backend khởi động với `DB_NAME=hotel` và `UNPAID_JOB_DRY_RUN` khác `true` sẽ hủy đơn thật.
 
 ---
 
