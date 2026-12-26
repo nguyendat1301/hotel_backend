@@ -5,6 +5,7 @@ const bookingRepository = require('../repositories/bookingRepository');
 const aiBookingDraftRepository = require('../repositories/aiBookingDraftRepository');
 const bookingService = require('./bookingService');
 const { calculateNights, getTodayDateOnly, isValidDateOnly } = require('../utils/dateOnly');
+const { getPaymentAmounts, resolvePaymentAmount } = require('../utils/paymentAmounts');
 const { HOTEL_KNOWLEDGE_CHUNKS } = require('../data/hotel_knowledge');
 
 const MAX_ROOMS_PER_DRAFT = 5;
@@ -89,6 +90,7 @@ const createDraft = async ({ user, payload }) => {
             (total, { roomId }) => total + Number(roomsById.get(roomId).price_per_night) * nights,
             0
         ).toFixed(2));
+        const paymentAmounts = getPaymentAmounts(totalPrice);
         await aiBookingDraftRepository.createDraft({
             connection,
             id,
@@ -109,6 +111,8 @@ const createDraft = async ({ user, payload }) => {
             room_ids: roomIds,
             guest_counts: Object.fromEntries(requestedRooms.map(({ roomId, guestCount }) => [roomId, guestCount])),
             total_price: totalPrice,
+            deposit_amount: paymentAmounts.depositAmount,
+            total_amount: paymentAmounts.totalAmount,
             status: 'PENDING',
             expires_at: expiresAt,
             rooms: requestedRooms.map(({ roomId, guestCount }) => {
@@ -139,13 +143,18 @@ const getDraft = async ({ id, user }) => {
         draft.status = 'EXPIRED';
     }
     const { user_id, ...clientDraft } = draft;
-    return { draft: clientDraft };
+    const paymentAmounts = getPaymentAmounts(clientDraft.total_price);
+    return {
+        draft: {
+            ...clientDraft,
+            deposit_amount: paymentAmounts.depositAmount,
+            total_amount: paymentAmounts.totalAmount,
+        },
+    };
 };
 
 const validateDraftPaymentAmount = (paymentAmount, totalPrice) => {
-    const amount = Number(paymentAmount);
-    const total = Number(totalPrice);
-    return Number.isFinite(amount) && amount > 0 && amount <= total;
+    return resolvePaymentAmount(paymentAmount, getPaymentAmounts(totalPrice)) !== null;
 };
 
 const confirmDraft = async ({ id, user, payload }) => {
@@ -188,6 +197,7 @@ const confirmDraft = async ({ id, user, payload }) => {
             return {
                 priceChanged: true,
                 totalPrice: currentTotal,
+                ...getPaymentAmounts(currentTotal),
             };
         }
         if (!validateDraftPaymentAmount(payload.payment_amount, draft.total_price)) {

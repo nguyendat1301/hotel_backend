@@ -15,7 +15,7 @@ const getCustomers = async ({ whereClause, whereParams, limit, offset }) => {
 };
 
 const getCustomerById = async (id) => {
-    const [rows] = await db.query("Select * from Customers where id = ?", [id]);
+    const [rows] = await db.query("Select * from customers where id = ?", [id]);
     return rows[0] || null;
 };
 

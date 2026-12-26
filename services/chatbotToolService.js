@@ -10,9 +10,18 @@ const {
 } = require('./chatbotBookingService');
 const { normalizeRoomName } = require('./chatbotPromptService');
 
-const normalizePolicyKeywords = (value) =>
-    normalizeRoomName(String(value || '').normalize('NFC'))
-        .match(/[a-z0-9]+/g) || [];
+const POLICY_STOPWORDS = new Set(['phong', 'chinh', 'sach', 'nhu', 'the', 'nao']);
+
+const normalizePolicyKeywords = (value, { removeStopwords = false } = {}) => {
+    const tokens =
+        normalizeRoomName(
+            String(value || '')
+                .normalize('NFC')
+                .replace(/[đĐ]/g, 'd')
+        ).match(/[a-z0-9]+/g) || [];
+    if (!removeStopwords) return tokens;
+    return [...new Set(tokens.filter((token) => !POLICY_STOPWORDS.has(token)))];
+};
 
 const CHAT_TOOLS = [{
     functionDeclarations: [
@@ -80,15 +89,24 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
             })) };
         } else if (name === 'get_policy') {
             const knowledge = HOTEL_KNOWLEDGE_CHUNKS.filter((chunk) => ['policy', 'faq'].includes(chunk.category));
-            const keywords = normalizePolicyKeywords(args.topic);
-            const matchingPolicies = keywords.length
-                ? knowledge.filter((chunk) => {
-                    const chunkKeywords = new Set(normalizePolicyKeywords(`${chunk.title} ${chunk.content}`));
-                    return keywords.every((keyword) => chunkKeywords.has(keyword));
-                })
+            const keywords = normalizePolicyKeywords(args.topic, { removeStopwords: true });
+            const scoredPolicies = keywords.length
+                ? knowledge
+                    .map((chunk, index) => {
+                        const chunkKeywords = new Set(normalizePolicyKeywords(`${chunk.title} ${chunk.content}`));
+                        const score = keywords.reduce(
+                            (count, keyword) => count + (chunkKeywords.has(keyword) ? 1 : 0),
+                            0
+                        );
+                        return { chunk, score, index };
+                    })
+                    .filter((item) => item.score > 0)
+                    .sort((a, b) => b.score - a.score || a.index - b.index)
+                    .slice(0, 3)
+                    .map((item) => item.chunk)
                 : [];
             result = {
-                policies: (matchingPolicies.length ? matchingPolicies : knowledge)
+                policies: (scoredPolicies.length ? scoredPolicies : knowledge)
                     .map(({ title, content }) => ({ title, content })),
             };
         } else if (name === 'check_availability') {

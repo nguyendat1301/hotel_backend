@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "nodemon server.js",
     "test": "npm run test:regular",
-    "test:regular": "node --test tests/chatbot.test.js tests/authTokens.test.js tests/csrf.test.js tests/booking.test.js tests/aiBookingDraftRepository.test.js tests/aiBookingDraftService.test.js tests/chatbotBookingDraft.test.js tests/dashboardRepository.test.js",
+    "test:regular": "node --test tests/chatbot.test.js tests/authTokens.test.js tests/csrf.test.js tests/booking.test.js tests/aiBookingDraftRepository.test.js tests/aiBookingDraftService.test.js tests/chatbotBookingDraft.test.js tests/dashboardRepository.test.js tests/sepayPg.test.js tests/emailService.test.js",
     "test:chatbot": "node --test --test-name-pattern \"IntentClassifier|DateExtractor|EmbeddingService|Input Validation|Prompt Injection|Knowledge Base\" tests/chatbot.test.js",
     "ingest": "node scripts/ingest.js",
     "db:migrate": "node scripts/migrate.js",

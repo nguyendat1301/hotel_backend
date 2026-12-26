@@ -22,7 +22,7 @@ const getDashboardSummary = async () => {
       FROM bookings b
       LEFT JOIN (
         SELECT booking_id, SUM(amount) AS paid_amount
-        FROM payments
+        FROM payments WHERE status = 'PAID'
         GROUP BY booking_id
       ) p ON p.booking_id = b.id
       WHERE LOWER(b.status) != 'cancelled'
@@ -53,7 +53,7 @@ const getBookingTrend = async (days) => {
       FROM bookings b
       LEFT JOIN (
         SELECT booking_id, SUM(amount) AS paid_amount
-        FROM payments
+        FROM payments WHERE status = 'PAID'
         GROUP BY booking_id
       ) p ON p.booking_id = b.id
       WHERE LOWER(b.status) != 'cancelled'

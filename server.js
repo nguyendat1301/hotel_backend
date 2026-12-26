@@ -14,7 +14,9 @@ const bookingRoutes = require('./routes/bookingRoutes');
 const customerRoutes = require('./routes/customerRoute');
 const chatbotRoute = require('./routes/chatbotRoute')
 const aiBookingDraftRoutes = require('./routes/aiBookingDraftRoutes');
+const sepayPgRoutes = require('./routes/sepayPgRoutes');
 const { checkGeminiConnection } = require('./services/chatbotService');
+const bookingService = require('./services/bookingService');
 
 const app = express();
 
@@ -38,6 +40,7 @@ app.use('/api/bookings', bookingRoutes);
 app.use('/api/customers', customerRoutes);
 app.use('/api/chatbot', chatbotRoute);
 app.use('/api/ai', aiBookingDraftRoutes);
+app.use('/api/payments/sepay', sepayPgRoutes);
 app.use('/api', authRoutes);
 
 
@@ -49,4 +52,9 @@ app.listen(process.env.PORT_Server, () => {
     checkGeminiConnection()
         .then(() => console.log('Kết nối Gemini thành công.'))
         .catch((error) => console.error('Kết nối Gemini thất bại:', error.message));
+
+    const runUnpaidBookingJob = () => bookingService.cancelExpiredUnpaidBookings()
+        .catch((error) => console.error('[unpaid-booking-job] failed:', error.message));
+    runUnpaidBookingJob();
+    setInterval(runUnpaidBookingJob, 60 * 60 * 1000);
 });

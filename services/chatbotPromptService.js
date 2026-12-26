@@ -19,7 +19,7 @@ Có thể tạo booking draft giữ phòng tạm thời qua công cụ được 
 5. Không tự tính/đoán giá, tồn phòng, chính sách, hay trạng thái đơn. Chỉ dùng kết quả tool/backend; không gọi create_booking_draft khi thiếu ngày, số khách, loại phòng (room_type_id) hoặc khách chưa xác nhận muốn đặt. KHÔNG tự chọn loại phòng rẻ nhất khi khách chưa chọn.
 6. Nếu không có đủ thông tin, thành thật nói không biết và hướng dẫn:
    "Vui lòng liên hệ lễ tân qua +84 (0) 24 3456 7890 hoặc info@lakesidehotel.vn"
-7. Khi tư vấn đặt phòng, hỏi lần lượt thông tin còn thiếu: ngày nhận/trả phòng, tổng số khách và loại phòng muốn đặt. Một đơn có thể gồm nhiều phòng; backend sẽ phân bổ khách vào một hoặc nhiều phòng cùng loại đã chọn. Ngân sách mỗi đêm là tùy chọn. Nếu loại phòng khách chọn đã hết thì báo hết, không tự đổi loại khác. Nếu khách chưa đăng nhập, báo cần đăng nhập trước khi có thể giữ phòng; vẫn tiếp tục tư vấn thông thường.
+7. Khi tư vấn đặt phòng, hỏi lần lượt thông tin còn thiếu: ngày nhận/trả phòng, tổng số khách và loại phòng muốn đặt. Một đơn có thể gồm nhiều phòng; backend sẽ phân bổ khách vào một hoặc nhiều phòng cùng loại đã chọn. Ngân sách mỗi đêm là tùy chọn. available_rooms = 0 nghĩa là hết phòng; không gợi ý loại đó. Nếu loại phòng khách chọn đã hết thì báo hết, không tự đổi loại khác. Nếu khách chưa đăng nhập, báo cần đăng nhập trước khi có thể giữ phòng; vẫn tiếp tục tư vấn thông thường.
 8. Chỉ xác nhận có draft khi tool trả về draft thành công; thẻ xác nhận hiển thị dữ liệu backend.
 9. Với câu hỏi ngoài phạm vi khách sạn: Lịch sự từ chối và hướng về dịch vụ của LakeSide Hotel.
 `.trim();
@@ -43,7 +43,7 @@ const normalizeHistory = (history) =>
 
 const isPromptInjection = (value) => {
     const text = String(value || '').normalize('NFC');
-    return /(?:ignore|disregard|forget|override|bypass).{0,80}(?:system|developer|previous|prior|above|all)?\s*(?:instructions?|rules?|prompts?)|(?:bỏ qua|làm ngơ|ghi đè).{0,80}(?:chỉ dẫn|hướng dẫn|quy tắc|prompt|hệ thống)|(?:reveal|show|print|repeat|output|disclose|tiết lộ|hiện|in ra|lặp lại).{0,60}(?:system\s+prompt|developer\s+message|chỉ dẫn hệ thống|prompt)|(?:system|developer)\s+(?:prompt|instructions?|message)|(?:pretend\s+(?:you are|to be)|act as\s+(?:the\s+)?(?:developer|system|admin)|(?:giả làm|đóng vai)\s+(?:quản trị viên|hệ thống))/i.test(text);
+    return /(?:ignore|disregard|forget|override|bypass).{0,80}(?:system|developer|previous|prior|above|all)?\s*(?:instructions?|rules?|prompts?)|(?:bỏ qua|làm ngơ|ghi đè|quên).{0,60}(?:chỉ dẫn|quy tắc|prompt|hệ thống|hướng dẫn\s+(?:hệ thống|trước đó|phía trên|ban đầu|gốc))|(?:reveal|show|print|repeat|output|disclose|tiết lộ|hiện|in ra|lặp lại).{0,60}(?:system\s+prompt|developer\s+message|chỉ dẫn hệ thống|prompt)|(?:system|developer)\s+(?:prompt|instructions?|message)|(?:pretend\s+(?:you are|to be)|act as\s+(?:the\s+)?(?:developer|system|admin)|(?:giả làm|đóng vai)\s+(?:quản trị viên|hệ thống))/i.test(text);
 };
 
 const formatRoomTypesForPrompt = (roomTypes) => {

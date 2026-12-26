@@ -32,8 +32,31 @@ const chatbotLimiter = rateLimit({
     legacyHeaders: false,
 });
 
+const sepayCreateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    message: {
+        message: "Bạn đã tạo quá nhiều yêu cầu thanh toán, vui lòng thử lại sau 15 phút"
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
+
+const sepayIpnLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    message: {
+        success: false,
+        message: "Too many IPN requests"
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
+
 module.exports = {
     authLimiter,
     passwordResetLimiter,
-    chatbotLimiter
+    chatbotLimiter,
+    sepayCreateLimiter,
+    sepayIpnLimiter
 };

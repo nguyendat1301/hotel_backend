@@ -129,7 +129,10 @@ describe("AI booking draft holds", () => {
     assert.equal(requests.filter((result) => result.status === "rejected").length, 1);
     assert.equal(requests.find((result) => result.status === "rejected").reason.statusCode, 409);
     assert.equal(storedDrafts.length, 1);
-    assert.equal("user_id" in requests.find((result) => result.status === "fulfilled").value, false);
+    const draft = requests.find((result) => result.status === "fulfilled").value;
+    assert.equal("user_id" in draft, false);
+    assert.equal(draft.deposit_amount, 1500000);
+    assert.equal(draft.total_amount, 3000000);
   });
 
   it("does not return the owning user ID when reading a draft", async () => {
@@ -198,7 +201,12 @@ describe("AI booking draft holds", () => {
       payload: { payment_amount: 150 },
     });
 
-    assert.deepEqual(result, { priceChanged: true, totalPrice: 300 });
+    assert.deepEqual(result, {
+      priceChanged: true,
+      totalPrice: 300,
+      depositAmount: 150,
+      totalAmount: 300,
+    });
     assert.equal(updatedTotal, 300);
   });
 
