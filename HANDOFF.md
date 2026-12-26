@@ -2,16 +2,16 @@
 
 ## 1. Tổng quan trạng thái thực tế
 
-Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `hotel-admin` đã hoàn tất ở tầng code + unit/mock test; **chưa chạy migration trên DB chính `hotel` và chưa gộp nhánh**.
+Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `hotel-admin` đã hoàn tất ở tầng code + unit/mock test; **trạng thái migration trên DB chính `hotel` chưa xác minh và chưa gộp nhánh**.
 
 | Phân hệ | Trạng thái hiện tại | Thành phần chính |
 |---|---|---|
 | **Chatbot đặt phòng** | Hoàn tất (gồm cả 5 mục nợ nhỏ) | `services/chatbotService.js`, `services/chatbotBookingService.js`, `services/chatbotPromptService.js`, `services/chatbotToolService.js`, `services/chatbotProposalStore.js`, `services/aiBookingDraftService.js`, `controllers/chatbotController.js`, `repositories/chatbotRepository.js`, `repositories/aiBookingDraftRepository.js`, `tests/chatbotBookingDraft.test.js`, `tests/aiBookingDraftService.test.js` |
 | **Thanh toán thủ công & phân quyền** | Hoàn tất (code + test mock) | `utils/paymentAmounts.js`, `utils/paymentInstructions.js`, `services/bookingService.js`, `controllers/bookingController.js`, `routes/bookingRoutes.js`, `repositories/paymentRepository.js`, `repositories/bookingRepository.js`, `repositories/dashboardRepository.js`, `hotel-admin/src/pages/MyBookings.jsx`, `hotel-admin/src/components/BookingPages/BookingTable.jsx`, `hotel-admin/src/pages/Admin/Bookings.jsx` |
-| **Cổng thanh toán SePay (Sandbox)** | Hoàn tất Đợt 1 (backend) + Đợt 2 (frontend + chỉnh nhỏ); chờ test tay với ngrok | `utils/sepayPg.js`, `services/sepayPgService.js`, `controllers/sepayPgController.js`, `routes/sepayPgRoutes.js`, `tests/sepayPg.test.js`, `hotel-admin/src/utils/sepayCheckout.js`, `hotel-admin/src/pages/SepayReturnPage.jsx`, `hotel-admin/src/routes/publicRoutes.jsx`, `hotel-admin/src/pages/MyBookings.jsx`, `hotel-admin/src/components/ChatbotWidget.jsx` |
-| **Email xác nhận & Biên nhận thanh toán** | Hoàn tất Đợt 3 (xác nhận) & Đợt 3b (biên nhận, đang chờ commit); chưa gửi thử SMTP thật | `services/emailService.js`, `services/bookingService.js`, `services/sepayPgService.js`, `tests/emailService.test.js` |
+| **Cổng thanh toán SePay (Sandbox)** | Hoàn tất Đợt 1 (backend) + Đợt 2 (frontend + chỉnh nhỏ); **đã thử tay đạt 4 kịch bản (thanh toán thành công, replay IPN, sai khóa, hủy ở trang SePay)** | `utils/sepayPg.js`, `services/sepayPgService.js`, `controllers/sepayPgController.js`, `routes/sepayPgRoutes.js`, `tests/sepayPg.test.js`, `hotel-admin/src/utils/sepayCheckout.js`, `hotel-admin/src/pages/SepayReturnPage.jsx`, `hotel-admin/src/routes/publicRoutes.jsx`, `hotel-admin/src/pages/MyBookings.jsx`, `hotel-admin/src/components/ChatbotWidget.jsx` |
+| **Email xác nhận & Biên nhận thanh toán** | Hoàn tất Đợt 3 (xác nhận) & Đợt 3b (biên nhận); **đã thử tay đạt qua SMTP thật** | `services/emailService.js`, `services/bookingService.js`, `services/sepayPgService.js`, `tests/emailService.test.js` |
 | **Hủy đơn UNPAID tự động** | Hoàn tất và đã kiểm chứng 6 kịch bản (a)–(f) trên `hotel_test` | `server.js`, `services/bookingService.js`, `repositories/bookingRepository.js`, `repositories/paymentRepository.js`, `scripts/test-unpaid-job-copy.js` |
-| **Migrations `004` → `005` → `006`** | Đã áp dụng & test rollback trên `hotel_test`; **DB chính `hotel` chưa chạy** | `migrations/004_payment_confirmation.sql`, `005_payments_created_at.sql`, `006_payment_legacy_status.sql`, `migrations/rollback/004..006`, `scripts/migrate.js`, `scripts/test-payment-migrations-005-006-copy.js` |
+| **Migrations `004` → `005` → `006`** | Đã áp dụng `004`, `005`, `006` và thử đạt rollback `004` trên `hotel_test`; **rollback `005` và `006` đã chạy đạt trên `hotel_mig_test` (dựng từ bản dump trước `005`), gồm cả hai kịch bản rollback của `005` và vòng áp dụng - rollback - áp dụng lại**; **DB chính `hotel` chưa xác minh** | `migrations/004_payment_confirmation.sql`, `005_payments_created_at.sql`, `006_payment_legacy_status.sql`, `migrations/rollback/004..006`, `scripts/migrate.js`, `scripts/test-payment-migrations-005-006-copy.js` |
 
 ---
 
@@ -70,28 +70,32 @@ Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `
 
 ## 4. Thứ tự Migration (`004` → `005` → `006`) & Quy trình triển khai / quay lại
 
-### Thứ tự chạy bắt buộc
-1. `004_payment_confirmation.sql`: thêm `provider`, `transaction_ref`, `confirmed_by`, unique `(provider, transaction_ref)`, index `(booking_id, status)`, chuẩn hóa `PARTIAL_PAID` cũ sang `PAID`.
+### Thứ tự chạy bắt buộc & Trạng thái kiểm chứng rollback
+1. `004_payment_confirmation.sql`: thêm `provider`, `transaction_ref`, `confirmed_by`, unique `(provider, transaction_ref)`, index `(booking_id, status)`, chuẩn hóa `PARTIAL_PAID` cũ sang `PAID`. Rollback của `004` đã thử đạt trên `hotel_test`.
 2. `005_payments_created_at.sql`: thêm `payments.created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP` (chỉ khi chưa có, không có `ON UPDATE`) và điền dữ liệu cũ theo `COALESCE(paid_at, bookings.created_at, NOW())`.
 3. `006_payment_legacy_status.sql`: sao lưu các trạng thái lạ (`BOOKED`, `PARTIAL_PAID`...) vào bảng phụ `payments_status_backup_006` rồi chuyển sang `PAID` (idempotent).
+- **Trạng thái kiểm chứng rollback `005` và `006`:** **rollback `005` và `006` đã chạy đạt trên `hotel_mig_test` (dựng từ bản dump trước `005`), gồm cả hai kịch bản rollback của `005` (cột có sẵn thì giữ, cột do `005` thêm thì gỡ) và vòng áp dụng - rollback - áp dụng lại** qua `node scripts/test-payment-migrations-005-006-copy.js` (với `PAYMENT_MIGRATION_TEST_DB_NAME=hotel_mig_test`).
 
 ### Checklist triển khai lên DB `hotel`
-1. **Dừng backend & sao lưu DB `hotel`** (PowerShell, tránh UTF-16):
+1. **Xác minh hiện trạng DB `hotel` (chỉ đọc, bắt buộc chạy trước):**
+   - `SELECT migration_name FROM schema_migrations;` (nếu bảng tồn tại) để biết chính xác đã áp dụng những migration nào.
+   - `SHOW COLUMNS FROM payments;` để kiểm tra cột hiện có (`provider`, `transaction_ref`, `confirmed_by`, `created_at`, `status`).
+2. **Dừng backend & sao lưu DB `hotel`** (PowerShell, tránh UTF-16):
    `mysqldump --single-transaction --default-character-set=utf8mb4 --result-file=hotel_backup_YYYYMMDD_HHMM.sql hotel`
    Kiểm tra file khác 0 byte và kết thúc bằng `-- Dump completed`.
-2. **Chạy migrate theo thứ tự `004` → `005` → `006`:** `npm run db:migrate` tại `hotel-back`.
-3. **Kiểm tra sau migrate:**
+3. **Chạy migrate theo thứ tự `004` → `005` → `006`:** `npm run db:migrate` tại `hotel-back`.
+4. **Kiểm tra sau migrate:**
    - `SELECT migration_name, applied_at FROM schema_migrations ORDER BY migration_name;` (đủ `000`–`006`).
    - `SHOW COLUMNS FROM payments LIKE 'created_at';` (`Null=NO`, `Default=CURRENT_TIMESTAMP`, không `on update`).
    - `SELECT COUNT(*) FROM payments WHERE created_at IS NULL;` (`0`).
    - `SELECT status, COUNT(*) FROM payments GROUP BY status;` (chỉ trong `PAID`, `PENDING`, `FAILED`, `REFUNDED`).
-4. **Khởi động với `UNPAID_JOB_DRY_RUN=true`:** đọc log `[unpaid-booking-job] DRY RUN: would cancel N booking(s): [...]`, đối chiếu SQL xem không có đơn đã trả tiền nào nằm trong danh sách rồi mới đổi `UNPAID_JOB_DRY_RUN=false` và khởi động lại.
-5. **Kiểm thử tay các luồng chính & 4 kịch bản SePay Sandbox với `ngrok`:**
+5. **Khởi động với `UNPAID_JOB_DRY_RUN=true`:** đọc log `[unpaid-booking-job] DRY RUN: would cancel N booking(s): [...]`, đối chiếu SQL xem không có đơn đã trả tiền nào nằm trong danh sách rồi mới đổi `UNPAID_JOB_DRY_RUN=false` và khởi động lại.
+6. **Kiểm thử tay các luồng chính & 4 kịch bản SePay Sandbox với `ngrok` (đã thử tay đạt trên Sandbox):**
    - Chạy `ngrok http 5000`, cấu hình IPN URL `https://<domain>.ngrok-free.dev/api/payments/sepay/ipn` tại `my.sepay.vn` (**Test Mode** → **Cổng thanh toán → Cấu hình → IPN**, chọn `SECRET_KEY` khớp `SEPAY_PG_IPN_SECRET_KEY`), theo dõi request tại `http://127.0.0.1:4040` (lưu ý domain ngrok miễn phí đổi khi restart).
    - 4 kịch bản: (1) thanh toán thành công → IPN `200`, DB `PAID`, trang `/payment/sepay-return` báo thành công; (2) replay IPN từ `127.0.0.1:4040` → `200 alreadyConfirmed: true`, không cộng trùng; (3) sai `X-Secret-Key` → `401`, DB không đổi; (4) hủy ở trang SePay → `/payment/sepay-return` hiện đúng trạng thái DB, không tự `PAID`.
-6. **Quy trình quay lại (Rollback):**
+7. **Quy trình quay lại (Rollback):**
    - Dừng backend mới.
-   - **Ưu tiên (đầy đủ nhất):** khôi phục bản sao lưu ở bước 1 qua `cmd /c`:
+   - **Ưu tiên (đầy đủ nhất):** khôi phục bản sao lưu ở bước 2 qua `cmd /c`:
      `cmd /c "\"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe\" -u root -p --default-character-set=utf8mb4 hotel < hotel_backup_YYYYMMDD_HHMM.sql"`
    - Nếu rollback từng migration: chạy ngược `migrations/rollback/006_payment_legacy_status.sql` → `005_payments_created_at.sql` → `004_payment_confirmation.sql` và xóa 3 dòng tương ứng trong `schema_migrations` (lưu ý rollback `004` không khôi phục `PARTIAL_PAID` cũ; bảng `payments_status_backup_006` giữ lại để xóa tay sau khi xác nhận).
    - Quay mã nguồn về commit trước triển khai và khởi động lại dịch vụ.
@@ -106,12 +110,14 @@ Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `
 4. **Chính sách hoàn cọc (`REFUNDED`) chưa có & lệch thống kê đơn hủy:** chưa có quy trình hoàn cọc; `dashboardRepository` đang lọc `LOWER(b.status) != 'cancelled'` nên tiền `PAID` trên các đơn đã hủy không xuất hiện trong `collected_revenue`.
 5. **Dữ liệu `room.status` cũ:** trước Mục 8, hủy đơn từng đặt phòng về `available` kể cả khi đang `occupied` cho đơn khác; cần rà bằng truy vấn chỉ-đọc trước khi sửa tay.
 6. **Cọc 50% ghi cứng ở UI & lint có sẵn:** `BookingPage.jsx` và `ChatbotWidget.jsx` vẫn tính cọc 50% theo `Math.round(total / 2)` (nếu đổi `DEPOSIT_PERCENT` khác 50 sẽ lệch server). `BookingPage.jsx` còn 4 lỗi `no-unused-vars` có sẵn từ phần quét CCCD dở dang.
-7. **Kiểm chứng thực tế:** bộ test backend (`179 tests — 175 pass, 0 fail, 4 skipped`) dùng mock DB và chưa chạy gửi email SMTP thật hay end-to-end với `pay-sandbox.sepay.vn`.
+7. **Phạm vi kiểm chứng thực tế:** bộ test tự động backend (`179 tests — 175 pass, 0 fail, 4 skipped`) dùng mock DB; riêng **SePay Sandbox (4 kịch bản: thành công, replay IPN, sai khóa, hủy)**, **email xác nhận/biên nhận qua SMTP thật**, rollback `004` trên `hotel_test`, và **rollback `005`/`006` trên `hotel_mig_test` (dựng từ bản dump trước `005`, gồm cả hai kịch bản rollback `005` và vòng áp dụng - rollback - áp dụng lại)** đều đã thử đạt. Chỉ còn hiện trạng DB chính `hotel` là chưa xác minh.
 
 ---
 
 ## 6. Trạng thái Git & Lệnh kiểm tra nhanh
 
 - Chạy test backend (không gọi Gemini thật): `$env:GEMINI_API_KEY=''; npm test` tại `hotel-back`.
-- Nhánh hiện tại ở cả hai repo: `payment` (`hotel-back` HEAD `4a15b5f` + Đợt 3b & `HANDOFF.md` chưa commit; `hotel-admin` HEAD `bd78a4a`, sạch).
+- Kiểm tra nhánh, commit gần nhất và file chưa commit ở từng repo (`hotel-back`, `hotel-admin`):
+  - `git log -5 --oneline`
+  - `git status`
 - Đã bỏ `*.patch`, `*.diff`, `sandbox/`, `.env` vào `.gitignore`.
