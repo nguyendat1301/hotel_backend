@@ -157,4 +157,35 @@ const executeChatTool = async ({ name, args = {}, user, message, history, sessio
     }
 };
 
-module.exports = { CHAT_TOOLS, executeChatTool };
+const toJsonSchemaType = (schemaType) => {
+    const normalized = String(schemaType || 'string').toLowerCase();
+    return ['object', 'string', 'integer', 'number', 'boolean', 'array'].includes(normalized)
+        ? normalized
+        : 'string';
+};
+
+const convertSchemaToOpenAI = (schema = {}) => {
+    const result = { type: toJsonSchemaType(schema.type) };
+    if (schema.description) result.description = schema.description;
+    if (schema.properties && typeof schema.properties === 'object') {
+        result.properties = {};
+        for (const [key, prop] of Object.entries(schema.properties)) {
+            result.properties[key] = convertSchemaToOpenAI(prop);
+        }
+    }
+    if (Array.isArray(schema.required) && schema.required.length > 0) {
+        result.required = [...schema.required];
+    }
+    return result;
+};
+
+const OPENAI_CHAT_TOOLS = CHAT_TOOLS[0].functionDeclarations.map((decl) => ({
+    type: 'function',
+    function: {
+        name: decl.name,
+        description: decl.description,
+        parameters: convertSchemaToOpenAI(decl.parameters || { type: 'object', properties: {} }),
+    },
+}));
+
+module.exports = { CHAT_TOOLS, OPENAI_CHAT_TOOLS, executeChatTool };

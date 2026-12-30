@@ -304,9 +304,13 @@ describe("chatbot booking tools", () => {
 
   it("instructs the model in SYSTEM_PROMPT that available_rooms = 0 means sold out and must not be recommended", () => {
     const { buildSystemPrompt } = require("../services/chatbotPromptService");
+    const prompt = buildSystemPrompt("2026-12-25");
+    assert.match(prompt, /available_rooms = 0 nghĩa là hết phòng; không gợi ý loại đó/);
+    assert.match(prompt, /Xưng "mình", gọi "bạn" nhất quán/);
+    assert.match(prompt, /Chép chính xác tên loại phòng như trong dữ liệu công cụ/);
     assert.match(
-      buildSystemPrompt("2026-12-25"),
-      /available_rooms = 0 nghĩa là hết phòng; không gợi ý loại đó/
+      prompt,
+      /Khi khách đã nêu đủ ngày nhận và trả phòng, số khách và loại phòng và thể hiện ý muốn đặt, hãy gọi get_room_types \(nếu chưa có id loại phòng\) rồi create_booking_draft ngay, không hỏi lại thông tin đã có\./
     );
   });
 

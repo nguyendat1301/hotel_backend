@@ -17,7 +17,13 @@ const {
     formatRoomTypesForPrompt,
     formatAvailabilityForPrompt,
 } = require('./chatbotPromptService');
-const { getAI, generateWithTools, checkGeminiConnection } = require('./chatbotGenerationService');
+const {
+    getAI,
+    generateWithTools,
+    checkGeminiConnection,
+    isDailyTokenBudgetExceeded,
+    BUDGET_EXCEEDED_ANSWER,
+} = require('./chatbotGenerationService');
 const { CHAT_TOOLS, executeChatTool } = require('./chatbotToolService');
 const {
     getActiveProposalForSession,
@@ -30,7 +36,7 @@ const {
     confirmBookingProposal,
 } = require('./chatbotBookingService');
 
-async function generateAnswer(message, history = [], user = null, sessionId = null) {
+async function generateAnswer(message, history = [], user = null, sessionId = null, options = {}) {
     const normalizedHistory = normalizeHistory(history);
     if (isPromptInjection(message)) {
         return {
@@ -112,6 +118,17 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
             }
             disableProposalTextConfirmation({ id: activeProposal.id });
         }
+    }
+
+    if (isDailyTokenBudgetExceeded()) {
+        return {
+            answer: BUDGET_EXCEEDED_ANSWER,
+            sources: [],
+            intent: 'general',
+            bookingDraft: null,
+            bookingProposal: null,
+            bookingDraftNotice: null,
+        };
     }
 
     const ai = getAI();
@@ -218,6 +235,7 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
         message,
         history: normalizedHistory,
         sessionId,
+        collectTrace: Boolean(options?.collectTrace),
     });
     const answer = toolResult.response?.text || (
         toolResult.bookingDraft
@@ -227,7 +245,15 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
                 : null
     );
     if (!answer) {
-        throw new Error('Gemini trả về phản hồi rỗng');
+        console.error(
+            '[Chatbot] Empty AI response diagnostics:',
+            JSON.stringify({
+                provider: toolResult.diagnostics?.provider || 'unknown',
+                finishReason: toolResult.diagnostics?.finishReason ?? null,
+                toolCallsCount: toolResult.diagnostics?.toolCallsCount ?? 0,
+            })
+        );
+        throw new Error('Dịch vụ AI trả về phản hồi rỗng');
     }
 
     return {
@@ -237,6 +263,8 @@ async function generateAnswer(message, history = [], user = null, sessionId = nu
         bookingDraft: toolResult.bookingDraft,
         bookingProposal: toolResult.bookingProposal || null,
         bookingDraftNotice: toolResult.bookingDraftNotice,
+        usage: toolResult.usage || null,
+        ...(options?.collectTrace ? { trace: toolResult.trace || null } : {}),
     };
 }
 

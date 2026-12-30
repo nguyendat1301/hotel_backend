@@ -18,6 +18,10 @@ Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `
 ## 2. Chi tiết nghiệp vụ đã chốt
 
 ### 2.1. Chatbot đặt phòng
+- Hỗ trợ chuyển đổi nhà cung cấp chat/tool calling qua `CHATBOT_PROVIDER` (`gemini` mặc định | `openrouter`); phần embedding RAG giữ nguyên Gemini (không cần ingest lại).
+  - **Chuyển sang OpenRouter:** đặt `CHATBOT_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (bắt buộc, không có mặc định cứng) trong `.env`. Mọi request gửi kèm OpenRouter Provider Routing (`require_parameters: true`, `data_collection: "deny"`, `max_price: { prompt, completion }` USD/1M token từ `OPENROUTER_MAX_PRICE_PROMPT`/`OPENROUTER_MAX_PRICE_COMPLETION`, mặc định thận trọng `1`/`3`), ghi log chỉ số `usage` (không log khóa hay tin nhắn khách), và giới hạn ngân sách ngày trong bộ nhớ qua `CHATBOT_DAILY_TOKEN_BUDGET` (mặc định `400000`).
+  - **Quay lại Gemini trong 1 dòng:** đổi `CHATBOT_PROVIDER=gemini` (hoặc xóa dòng đó) và khởi động lại backend.
+  - **Đánh giá live 10 kịch bản (chỉ trên DB `_test`):** đặt `RUN_LIVE_OPENROUTER=1`, `DB_NAME=hotel_test`, `CHATBOT_PROVIDER=openrouter` rồi chạy `node scripts/eval-chatbot-openrouter.js`.
 - Dùng tham số structured args từ tool (`check_availability`, `create_booking_draft`), server validate toàn bộ; ngày hôm nay + múi giờ `Asia/Ho_Chi_Minh` có trong `SYSTEM_PROMPT`.
 - Đề xuất đặt phòng (`bookingProposal`) lưu in-memory theo `userId:sessionId`, TTL 15 phút, claim dùng một lần; chỉ tạo draft khi khách xác nhận đúng đề xuất ở lượt sau hoặc bấm nút Xác nhận. Tối đa `MAX_ROOMS_PER_DRAFT = 5`.
 - Loại phòng `available_rooms = 0` nghĩa là hết phòng (không gợi ý loại đó, không tự đổi loại khác).
@@ -60,7 +64,7 @@ Toàn bộ phần mã nguồn của nhánh `payment` ở cả `hotel-back` và `
 - **Cổng thanh toán SePay (Giai đoạn B):** `SEPAY_PG_ENV`, `SEPAY_PG_MERCHANT_ID`, `SEPAY_PG_SECRET_KEY`, `SEPAY_PG_IPN_SECRET_KEY`, `SEPAY_PG_RETURN_URL`, `SEPAY_PG_EXPIRE_MINUTES`, `SEPAY_PG_IPN_ALLOWLIST` *(tùy chọn)*
 - **Xác thực:** `JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - **Email SMTP:** `EMAIL_USER`, `EMAIL_PASS`
-- **Gemini AI & Chatbot:** `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL`, `CHATBOT_MAX_RETRIES`, `CHATBOT_TIMEOUT_MS`
+- **Gemini AI & OpenRouter Chatbot:** `CHATBOT_PROVIDER` (`gemini` | `openrouter`), `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `OPENROUTER_SITE_URL`, `OPENROUTER_APP_NAME`, `OPENROUTER_MAX_PRICE_PROMPT`, `OPENROUTER_MAX_PRICE_COMPLETION`, `CHATBOT_MAX_RETRIES`, `CHATBOT_TIMEOUT_MS`, `CHATBOT_DAILY_TOKEN_BUDGET`
 - **Cloudinary:** `CLOUD_NAME`, `API_KEY`, `API_SECRET`
 - **Chỉ dùng cho seed / script test DB bản sao:** `DEMO_ADMIN_EMAIL`, `DEMO_ADMIN_PASSWORD`, `PAYMENT_MIGRATION_TEST_DB_NAME`, `UNPAID_JOB_TEST_DB_NAME`
 
